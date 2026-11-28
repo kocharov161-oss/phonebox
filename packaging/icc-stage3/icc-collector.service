@@ -1,0 +1,34 @@
+[Unit]
+Description=Infrastructure Control Center local and SSH collection
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=icc-collector
+Group=icc-collector
+RuntimeDirectory=icc-view
+RuntimeDirectoryMode=0755
+StateDirectory=icc-collector
+StateDirectoryMode=0700
+ExecStart=/usr/bin/python3 /opt/icc/collector.py /etc/icc/registry.json
+Restart=on-failure
+RestartSec=4
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+UMask=0077
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+CPUQuota=35%
+MemoryMax=160M
+TasksMax=48
+
+[Install]
+WantedBy=multi-user.target

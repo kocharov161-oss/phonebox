@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "targets": [
+    {
+      "id": "new-oracle",
+      "name": "New Oracle",
+      "role": "central",
+      "lifecycle": "active",
+      "kind": "local",
+      "interval": 15,
+      "network": true,
+      "services": [
+        "phonebox-remote.service",
+        "icc-prometheus.service"
+      ]
+    },
+    {
+      "id": "linux-node",
+      "name": "Linux",
+      "role": "server",
+      "lifecycle": "pending",
+      "kind": "ssh",
+      "interval": 30,
+      "address": "192.0.2.10",
+      "port": 22,
+      "account": "icc-reader",
+      "credential": "icc-reader",
+      "network": true
+    },
+    {
+      "id": "clinic",
+      "name": "Сайт",
+      "role": "endpoint",
+      "lifecycle": "pending",
+      "kind": "https",
+      "interval": 60,
+      "url": "https://example.org/"
+    }
+  ]
+}

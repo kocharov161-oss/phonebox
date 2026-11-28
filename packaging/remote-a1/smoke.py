@@ -27,8 +27,11 @@ def main(binary):
     with tempfile.TemporaryDirectory() as folder:
         config = Path(folder) / "config.json"
         config.write_text("{}", encoding="utf-8")
+        view = Path(folder) / "panel.json"
+        view.write_text(json.dumps([{"id": "first-node", "name": "First node",
+                                     "rows": [{"label": "CPU", "value": "2.22 %", "level": ""}]}]))
         args = [binary, "--config", str(config), "--port", str(editor), "--remote-port", str(mobile),
-                "--remote-bind", "127.0.0.1", "--remote-host", "phone.example.org"]
+                "--remote-bind", "127.0.0.1", "--remote-host", "phone.example.org", "--monitoring-view", str(view)]
         process = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
             def request(port, method, path, data=None, pin=None, token=None, stream=False):
@@ -68,6 +71,7 @@ def main(binary):
             pin = q["fp"][0]
             assert q["h"] == ["phone.example.org"] and q["port"] == [str(mobile)]
             assert request(mobile, "GET", "/api/state", pin=pin)[0] == 403
+            assert request(mobile, "GET", "/api/push", pin=pin)[0] == 403
             claim = {"code": q["c"][0]}
             status, data = request(mobile, "POST", "/api/pair/claim", claim, pin)
             assert status == 200
@@ -75,9 +79,31 @@ def main(binary):
             assert paired["hosts"] == q["h"] and paired["port"] == mobile and paired["fingerprint"] == pin
             assert request(mobile, "POST", "/api/pair/claim", claim, pin)[0] == 403
             token = paired["token"]
-            assert request(mobile, "GET", "/api/config", pin=pin, token=token)[0] == 200
+            def get(path):
+                status, body = request(mobile, "GET", path, pin=pin, token=token)
+                assert status == 200
+                return json.loads(body)
+
+            first = get("/api/config")
+            assert [p["id"] for p in first["config"]["pages"]] == ["first-node"]
+            first_push = get("/api/push")
+            assert first_push["items"]["icc-first-node-0"]["data"]["items"][0]["value"] == "2.22 %"
+            assert get("/api/state")["pushVersion"] == first_push["version"]
+            updated = view.with_suffix(".new")
+            updated.write_text(json.dumps([{"id": "second-node", "name": "Second node",
+                                            "rows": [{"label": "CPU", "value": "3.33 %", "level": ""}]}]))
+            updated.replace(view)
+            for _ in range(20):
+                second = get("/api/config")
+                if second["version"] != first["version"]:
+                    break
+                time.sleep(.2)
+            assert [p["id"] for p in second["config"]["pages"]] == ["second-node"]
+            assert get("/api/state")["cfgVersion"] == second["version"]
+            assert set(get("/api/push")["items"]) == {"icc-second-node-0"}
             assert request(mobile, "GET", "/api/stream", pin=pin, token=token, stream=True) == (200, b"event: state\n")
             for method, path in (("GET", "/api/settings"), ("POST", "/remote-pair"),
+                                 ("PUT", "/api/push/test"), ("POST", "/api/push"),
                                  ("POST", "/api/run/test"), ("POST", "/api/codex/hook")):
                 assert request(mobile, method, path, pin=pin, token=token)[0] == 403
             replies = [request(mobile, "POST", "/api/pair/claim", {"code": "invalid"}, pin)[0] for _ in range(6)]

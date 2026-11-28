@@ -7,6 +7,7 @@ on:
       - 'agent/**'
       - 'android/**'
       - 'packaging/remote-a1/**'
+      - 'packaging/icc-stage3/**'
       - '.github/workflows/remote-a1.yml'
   workflow_dispatch:
 
@@ -73,6 +74,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(uname -m)" = aarch64
+          python3 packaging/icc-stage3/collector.py --check packaging/icc-stage3/registry.example.json
           dotnet test agent/PhoneBox.Agent.Tests --nologo --filter 'FullyQualifiedName~RemotePanelTests|FullyQualifiedName~PairingTests'
           dotnet publish agent/PhoneBox.Agent -c Release -f net10.0 -r linux-arm64 --self-contained true -p:PublishSingleFile=true -o out --nologo
           python3 packaging/remote-a1/smoke.py "$(realpath out/PhoneBoxAgent)"

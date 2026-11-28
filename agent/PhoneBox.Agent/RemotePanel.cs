@@ -10,24 +10,6 @@ namespace PhoneBox.Agent;
 internal sealed class RemotePanel(string host, int publicPort, int editorPort, string pin, RemotePhoneKeys keys)
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
-    private static readonly JsonElement Panel = JsonSerializer.Deserialize<JsonElement>("""
-        {
-          "version": "remote-v2",
-          "config": {
-            "pages": [{
-              "id": "new-oracle", "title": "New Oracle", "enabled": true,
-              "widgets": [
-                {"id":"cpu","type":"stat","x":0,"y":0,"w":6,"h":2,"options":{"metric":"cpu"}},
-                {"id":"ram","type":"stat","x":6,"y":0,"w":6,"h":2,"options":{"metric":"ram"}},
-                {"id":"disks","type":"meters","x":0,"y":2,"w":6,"h":3,"options":{}},
-                {"id":"net","type":"chart","x":6,"y":2,"w":6,"h":3,"options":{"metrics":["down","up"]}}
-              ]
-            }],
-            "rules": [], "shortcuts": [], "appearance": {}
-          }
-        }
-        """);
-
     private readonly PairingCodes _codes = new();
     private readonly FixedWindowRateLimiter _claims = new(Window(32));
     private readonly PartitionedRateLimiter<IPAddress> _sources = PartitionedRateLimiter.Create<IPAddress, IPAddress>(
@@ -56,7 +38,7 @@ internal sealed class RemotePanel(string host, int publicPort, int editorPort, s
 
     internal static bool Allowed(string method, string path) =>
         (method, path) is ("POST", "/api/pair/claim")
-            or ("GET", "/api/config") or ("GET", "/api/state") or ("GET", "/api/stream");
+            or ("GET", "/api/config") or ("GET", "/api/state") or ("GET", "/api/stream") or ("GET", "/api/push");
 
     internal static async Task RunAsync(string[] args, int editorPort)
     {
@@ -78,6 +60,9 @@ internal sealed class RemotePanel(string host, int publicPort, int editorPort, s
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.AddFilter("Microsoft.AspNetCore", LogLevel.Warning);
         builder.Services.AddSingleton(new ConfigStore(config));
+        var view = Arg("--monitoring-view") ?? "/run/icc-view/panel.json";
+        builder.Services.AddSingleton(services => new RemoteMonitoringView(view, services.GetRequiredService<ConfigStore>()));
+        builder.Services.AddHostedService<RemoteMonitoringView>(services => services.GetRequiredService<RemoteMonitoringView>());
         builder.Services.AddSingleton<SystemMonitor>();
         builder.Services.AddHostedService<SystemMonitor>(services => services.GetRequiredService<SystemMonitor>());
         builder.WebHost.ConfigureKestrel(k =>
@@ -124,16 +109,27 @@ internal sealed class RemotePanel(string host, int publicPort, int editorPort, s
             ctx.Response.StatusCode = StatusCodes.Status403Forbidden;
             return;
         }
+        var view = ctx.RequestServices.GetRequiredService<RemoteMonitoringView>();
         switch (path)
         {
             case "/api/config":
-                await ctx.Response.WriteAsJsonAsync(Panel, Json, ctx.RequestAborted);
+                var panels = view.Get();
+                await ctx.Response.WriteAsJsonAsync(new
+                {
+                    version = panels.ConfigVersion,
+                    config = new { pages = panels.Pages, rules = Array.Empty<object>(),
+                        shortcuts = Array.Empty<object>(), appearance = new { } },
+                }, Json, ctx.RequestAborted);
+                break;
+            case "/api/push":
+                var pushed = view.Get();
+                await ctx.Response.WriteAsJsonAsync(new { version = pushed.PushVersion, items = pushed.Items }, Json, ctx.RequestAborted);
                 break;
             case "/api/state":
-                await ctx.Response.WriteAsJsonAsync(State(ctx), Json, ctx.RequestAborted);
+                await ctx.Response.WriteAsJsonAsync(State(ctx, view.Get()), Json, ctx.RequestAborted);
                 break;
             case "/api/stream":
-                await StreamAsync(ctx);
+                await StreamAsync(ctx, view);
                 break;
         }
     }
@@ -205,14 +201,14 @@ internal sealed class RemotePanel(string host, int publicPort, int editorPort, s
             """, ctx.RequestAborted);
     }
 
-    private static object State(HttpContext ctx) => new
+    private static object State(HttpContext ctx, RemoteMonitoringView.Frame frame) => new
     {
         ts = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), host = "New Oracle", os = AppPaths.Os,
-        cfgVersion = "remote-v2", pushVersion = 0, evSeq = 0, events = Array.Empty<object>(),
+        cfgVersion = frame.ConfigVersion, pushVersion = frame.PushVersion, events = Array.Empty<object>(),
         rules = Array.Empty<object>(), pc = ctx.RequestServices.GetRequiredService<SystemMonitor>().Snapshot(),
     };
 
-    private async Task StreamAsync(HttpContext ctx)
+    private async Task StreamAsync(HttpContext ctx, RemoteMonitoringView view)
     {
         using var slot = _streams.AttemptAcquire();
         if (!slot.IsAcquired)
@@ -224,16 +220,23 @@ internal sealed class RemotePanel(string host, int publicPort, int editorPort, s
             ctx.RequestServices.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping);
         var ct = lifetime.Token;
         ctx.Response.ContentType = "text/event-stream";
+        using var signal = new SemaphoreSlim(0, 1);
+        void Poke()
+        {
+            if (signal.CurrentCount == 0) signal.Release();
+        }
+        StateSignal.Changed += Poke;
         try
         {
             while (keys.Authorize(ctx.Request.Headers.Authorization))
             {
-                await ctx.Response.WriteAsync($"event: state\ndata: {JsonSerializer.Serialize(State(ctx), Json)}\n\n", ct);
+                await ctx.Response.WriteAsync($"event: state\ndata: {JsonSerializer.Serialize(State(ctx, view.Get()), Json)}\n\n", ct);
                 await ctx.Response.Body.FlushAsync(ct);
-                await Task.Delay(1000, ct);
+                await signal.WaitAsync(TimeSpan.FromSeconds(1), ct);
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        finally { StateSignal.Changed -= Poke; }
     }
 }
 
