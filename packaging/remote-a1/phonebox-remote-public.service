@@ -1,0 +1,14 @@
+[Unit]
+Description=Permit direct public TLS for PhoneBox Remote
+BindsTo=phonebox-remote.service
+After=phonebox-remote.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+EnvironmentFile=/etc/phonebox-remote.env
+ExecStart=/opt/phonebox-remote/firewall.sh expose
+ExecStop=/opt/phonebox-remote/firewall.sh hide
+
+[Install]
+WantedBy=multi-user.target

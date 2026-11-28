@@ -35,6 +35,8 @@ import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
+import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.TextView
 import android.widget.Toast
 import android.webkit.JavascriptInterface
@@ -80,6 +82,7 @@ class MainActivity : Activity(), SensorEventListener {
     private val dictation by lazy { Dictation(this) { script -> if (!destroyed) web.evaluateJavascript(script, null) } }
     private lateinit var link: AgentLink
     private lateinit var stream: AgentStream
+    private var scanPairingButton: Button? = null
     @Volatile private var resumed = false
     @Volatile private var volumeKeysFlipPages = true
     private val sensors by lazy { getSystemService(Context.SENSOR_SERVICE) as SensorManager? }
@@ -447,6 +450,7 @@ class MainActivity : Activity(), SensorEventListener {
         }
         web.setBackgroundColor(0xFF000000.toInt())
         setContentView(web)
+        if (BuildConfig.REMOTE_VARIANT) addRemotePairingButton()
 
         with(web.settings) {
             javaScriptEnabled = true
@@ -512,10 +516,47 @@ class MainActivity : Activity(), SensorEventListener {
         handlePairingLink(intent)
     }
 
+    @Suppress("DEPRECATION")
+    private fun addRemotePairingButton() {
+        val button = Button(this).apply {
+            text = getString(R.string.remote_scan_qr)
+            setOnClickListener {
+                val scan = Intent().setClassName(packageName, "${MainActivity::class.java.name.substringBeforeLast('.')}.RemoteScanActivity")
+                startActivityForResult(scan, 9021)
+            }
+        }
+        val layout = FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP or Gravity.END
+        )
+        addContentView(button, layout)
+        scanPairingButton = button
+        updateRemotePairingButton()
+    }
+
+    private fun updateRemotePairingButton() {
+        scanPairingButton?.visibility = if (link.activePc()?.remote == true) View.GONE else View.VISIBLE
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != 9021 || resultCode != RESULT_OK) return
+        val scanned = data?.getStringExtra("phonebox-pair-text")?.takeIf { it.length <= 1024 }
+        val parsed = scanned?.let { AgentLink.PairLink.parse(android.net.Uri.parse(it)) }
+        if (parsed?.remote == true) confirmPairing(parsed)
+        else Toast.makeText(this, R.string.remote_scan_invalid, Toast.LENGTH_SHORT).show()
+    }
+
     /** A pairing link from the computer's QR code (Settings › Wi-Fi › Pair a phone over Wi-Fi): ask, then pair. */
     private fun handlePairingLink(intent: Intent?) {
         val pairing = AgentLink.PairLink.parse(intent?.data) ?: return
         intent?.data = null // not again after a configuration change
+        if (pairing.remote && !BuildConfig.REMOTE_VARIANT) return
+        confirmPairing(pairing)
+    }
+
+    private fun confirmPairing(pairing: AgentLink.PairLink) {
         val context = pairingContext()
         AlertDialog.Builder(this)
             .setTitle(context.getString(R.string.pair_title))
@@ -541,6 +582,7 @@ class MainActivity : Activity(), SensorEventListener {
                 if (isFinishing || isDestroyed) return@runOnUiThread // the pairing is stored; there is no window to show it in
                 if (problem == null) {
                     Toast.makeText(context, context.getString(R.string.pair_done, pairing.pc), Toast.LENGTH_LONG).show()
+                    updateRemotePairingButton()
                     stream.stop(); if (resumed) stream.start(); if (hasWeb) web.reload()
                 } else {
                     AlertDialog.Builder(this).setTitle(context.getString(R.string.pair_failed_title)).setMessage(problem.message(context))
@@ -1043,6 +1085,7 @@ class MainActivity : Activity(), SensorEventListener {
         fun forgetPc(key: String, id: String) {
             if (!ok(key)) return
             PhoneNotificationListener.changeComputer { link.forget(id); true }
+            runOnUiThread { if (!destroyed) updateRemotePairingButton() }
             bridgeFollowsComputer()
         }
 

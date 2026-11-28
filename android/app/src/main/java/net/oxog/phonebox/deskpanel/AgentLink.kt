@@ -10,6 +10,7 @@ import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.InputStream
 import java.net.HttpURLConnection
+import java.net.Proxy
 import java.net.URL
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -50,13 +51,14 @@ class AgentLink(private val context: Context) {
      * LAN adapters ("AA:BB:CC:DD:EE:FF"), kept so the phone can wake it while its agent is not running; a computer
      * stored by an older version has none.
      */
-    internal class Pc(val id: String, val name: String, val hosts: List<String>, val port: Int, val token: String, val macs: List<String> = emptyList()) {
+    internal class Pc(val id: String, val name: String, val hosts: List<String>, val port: Int, val token: String, val macs: List<String> = emptyList(), val remote: Boolean = false) {
         fun json(): JSONObject = JSONObject().put("id", id).put("name", name).put("hosts", JSONArray(hosts)).put("port", port).put("token", token)
-            .put("macs", JSONArray(macs))
+            .put("macs", JSONArray(macs)).put("remote", remote)
         companion object {
             fun from(j: JSONObject) = Pc(j.getString("id"), j.optString("name"),
                 j.getJSONArray("hosts").let { a -> (0 until a.length()).map { a.getString(it) } }, j.getInt("port"), j.getString("token"),
-                j.optJSONArray("macs")?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList())
+                j.optJSONArray("macs")?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList(),
+                j.optBoolean("remote", false))
         }
     }
 
@@ -340,7 +342,8 @@ class AgentLink(private val context: Context) {
         val order = hosts.indices.sortedBy { if (target == null && it == preferredHost) -1 else it }
         for (i in order) {
             try {
-                val c = URL("https://${hosts[i]}:$port$pathAndQuery").openConnection() as HttpsURLConnection
+                val url = URL("https://${hosts[i]}:$port$pathAndQuery")
+                val c = (if (pc.remote) url.openConnection(Proxy.NO_PROXY) else url.openConnection()) as HttpsURLConnection
                 c.sslSocketFactory = f
                 c.hostnameVerifier = PINNED_HOSTNAME_VERIFIER // identity is the pinned certificate
                 c.connectTimeout = 1500
@@ -608,7 +611,7 @@ class AgentLink(private val context: Context) {
      * one-time code for the Wi-Fi key. The certificate fingerprint in the link is pinned from the first connection,
      * as with USB pairing, so the key only ever goes to that computer.
      */
-    class PairLink(val pc: String, val fingerprint: String, val port: Int, val hosts: List<String>, val code: String) {
+    class PairLink(val pc: String, val fingerprint: String, val port: Int, val hosts: List<String>, val code: String, val remote: Boolean = false) {
         /**
          * The start of the certificate fingerprint, shown on the computer next to the QR code and in the phone's
          * confirmation: a link from anyone else (another computer, a message) shows a different code.
@@ -630,6 +633,17 @@ class AgentLink(private val context: Context) {
                 return b[0] == 10 || (b[0] == 172 && b[1] in 16..31) || (b[0] == 192 && b[1] == 168) || (b[0] == 100 && b[1] in 64..127)
             }
 
+            internal fun remoteAddress(host: String): String? {
+                if (host.length !in 1..253 || host.trim() != host || host.endsWith('.')) return null
+                val labels = host.split('.')
+                if (labels.size == 4 && labels.all { it.isNotEmpty() && it.all { ch -> ch in '0'..'9' } }) {
+                    return host.takeIf { labels.all { it.toIntOrNull()?.let { n -> n in 0..255 && n.toString() == it } == true } }
+                }
+                if (labels.size < 2 || labels.last().none { it in 'A'..'Z' || it in 'a'..'z' }) return null
+                if (labels.any { !it.matches(Regex("[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")) }) return null
+                return host.lowercase(java.util.Locale.ROOT)
+            }
+
             /**
              * Reads https://ersinkoc.github.io/phonebox/pair/#v=1&... (the QR code; the data is in the fragment so it
              * never reaches a web server) or phonebox://pair?v=1&... (the "Open in PhoneBox" button on that page).
@@ -640,20 +654,28 @@ class AgentLink(private val context: Context) {
                 val raw = when {
                     uri.scheme == "https" && uri.host == "ersinkoc.github.io" && uri.path?.startsWith("/phonebox/pair") == true -> uri.encodedFragment
                     uri.scheme == "phonebox" && uri.host == "pair" -> uri.encodedQuery
+                    uri.scheme == "phonebox-remote" && uri.encodedAuthority == "pair" && uri.path.orEmpty().isEmpty()
+                        && uri.encodedFragment == null -> uri.encodedQuery
                     else -> null
                 } ?: return null
                 val q = raw.split('&').mapNotNull { part ->
                     val i = part.indexOf('=')
                     if (i <= 0) null else part.substring(0, i) to Uri.decode(part.substring(i + 1))
                 }.toMap()
-                if (q["v"] != "1") return null
+                val remote = uri.scheme == "phonebox-remote"
+                if (q["v"] != (if (remote) "2" else "1")) return null
                 val fp = q["fp"]?.lowercase()?.takeIf { FINGERPRINT.matches(it) } ?: return null
                 val port = q["port"]?.toIntOrNull()?.takeIf { it in 1..65535 } ?: return null
                 val code = q["c"]?.takeIf { CODE.matches(it) } ?: return null
-                val hosts = q["h"].orEmpty().split(',').map { it.trim() }.filter { isLocalAddress(it) }.take(8)
+                val hosts = if (remote) {
+                    if (port < 1024) return null
+                    listOf(remoteAddress(q["h"].orEmpty()) ?: return null)
+                } else {
+                    q["h"].orEmpty().split(',').map { it.trim() }.filter { isLocalAddress(it) }.take(8)
+                }
                 if (hosts.isEmpty()) return null
                 val pc = q["pc"].orEmpty().filter { it >= ' ' }.take(64).ifBlank { "your computer" }
-                return PairLink(pc, fp, port, hosts, code)
+                return PairLink(pc, fp, port, hosts, code, remote)
             }
         }
     }
@@ -668,7 +690,8 @@ class AgentLink(private val context: Context) {
         var problem: PairFailure = PairFailure.Unreachable(link.pc, link.hosts)
         for (host in link.hosts) {
             try {
-                val c = URL("https://$host:${link.port}/api/pair/claim").openConnection() as HttpsURLConnection
+                val url = URL("https://$host:${link.port}/api/pair/claim")
+                val c = (if (link.remote) url.openConnection(Proxy.NO_PROXY) else url.openConnection()) as HttpsURLConnection
                 c.instanceFollowRedirects = false
                 c.sslSocketFactory = pinned
                 c.hostnameVerifier = PINNED_HOSTNAME_VERIFIER // identity is the pinned certificate
@@ -686,16 +709,20 @@ class AgentLink(private val context: Context) {
                 }
                 val j = JSONObject(c.inputStream.bufferedReader().readText())
                 if (!j.optString("fingerprint").equals(link.fingerprint, ignoreCase = true)) return PairFailure.WrongCertificate(link.pc)
-                val hosts = j.optJSONArray("hosts")?.let { a -> (0 until a.length()).map { a.getString(it) } }
-                    ?.filter { PairLink.isLocalAddress(it) }?.takeIf { it.isNotEmpty() } ?: link.hosts
+                val serverHosts = j.optJSONArray("hosts")?.let { a -> (0 until a.length()).map { a.getString(it) } }
+                val serverPort = j.optInt("port", link.port)
+                if (link.remote && (serverHosts != link.hosts || serverPort != link.port))
+                    return PairFailure.BadAnswer(link.pc, 400)
+                val hosts = if (link.remote) link.hosts else
+                    serverHosts?.filter { PairLink.isLocalAddress(it) }?.takeIf { it.isNotEmpty() } ?: link.hosts
                 // the name the user confirmed; only an entry for this very certificate is replaced, never one that
                 // merely has the same name
                 val reportedMacs = WakePacket.macsFrom(j.optJSONArray("macs"))
                 synchronized(pcsLock) {
                     // an empty report (an adapter briefly not eligible) must not wipe the MACs already stored for it
                     val id = link.fingerprint.lowercase()
-                    val pc = Pc(id, link.pc, hosts, j.optInt("port", link.port), j.getString("token"),
-                        reportedMacs ?: pcs.firstOrNull { it.id == id }?.macs ?: emptyList())
+                    val pc = Pc(id, link.pc, hosts, serverPort, j.getString("token"),
+                        reportedMacs ?: pcs.firstOrNull { it.id == id }?.macs ?: emptyList(), link.remote)
                     savePcs(pcs.filter { it.id != pc.id } + pc, pc.id)
                     factory = null
                     preferredHost = 0

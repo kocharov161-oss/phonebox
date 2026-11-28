@@ -9,6 +9,8 @@ plugins {
 fun signingValue(name: String): String? =
     (project.findProperty(name) as String?) ?: System.getenv(name)
 
+val remoteVariant = providers.environmentVariable("PHONEBOX_REMOTE_VARIANT").orNull == "true"
+
 android {
     namespace = "net.oxog.phonebox.deskpanel"
     compileSdk = 35
@@ -19,7 +21,26 @@ android {
         targetSdk = 35
         versionCode = 53
         versionName = "0.9.32"
+        buildConfigField("boolean", "REMOTE_VARIANT", "false")
+        manifestPlaceholders["phoneboxLabel"] = "PhoneBox"
+        manifestPlaceholders["phoneboxScheme"] = "phonebox"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    if (remoteVariant) {
+        flavorDimensions += "distribution"
+        productFlavors {
+            create("remote") {
+                dimension = "distribution"
+                applicationIdSuffix = ".remote"
+                minSdk = 24
+                versionCode = 5301
+                versionNameSuffix = "-remote.1"
+                buildConfigField("boolean", "REMOTE_VARIANT", "true")
+                manifestPlaceholders["phoneboxLabel"] = "PhoneBox Remote"
+                manifestPlaceholders["phoneboxScheme"] = "phonebox-remote"
+            }
+        }
     }
 
     signingConfigs {
@@ -37,6 +58,9 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
+            if (remoteVariant && signingConfigs.findByName("release") == null) {
+                error("PhoneBox Remote requires its release signing key.")
+            }
             signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
     }
@@ -61,6 +85,7 @@ android {
 
 dependencies {
     implementation("androidx.webkit:webkit:1.12.1")
+    if (remoteVariant) implementation("com.journeyapps:zxing-android-embedded:4.3.0")
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     testImplementation("junit:junit:4.13.2")

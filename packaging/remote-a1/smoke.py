@@ -1,0 +1,93 @@
+"""Exercise the published agent over TLS without carrying credentials into logs."""
+
+import hashlib
+import html
+import http.client
+import json
+import re
+import socket
+import ssl
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+
+def ports():
+    with socket.socket() as one, socket.socket() as two:
+        one.bind(("127.0.0.1", 0))
+        two.bind(("127.0.0.1", 0))
+        return one.getsockname()[1], two.getsockname()[1]
+
+
+def main(binary):
+    editor, mobile = ports()
+    with tempfile.TemporaryDirectory() as folder:
+        config = Path(folder) / "config.json"
+        config.write_text("{}", encoding="utf-8")
+        args = [binary, "--config", str(config), "--port", str(editor), "--remote-port", str(mobile),
+                "--remote-bind", "127.0.0.1", "--remote-host", "phone.example.org"]
+        process = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            def request(port, method, path, data=None, pin=None, token=None, stream=False):
+                if pin:
+                    c = http.client.HTTPSConnection("127.0.0.1", port, timeout=4,
+                                                    context=ssl._create_unverified_context())
+                    c.connect()
+                    assert hashlib.sha256(c.sock.getpeercert(binary_form=True)).hexdigest() == pin
+                else:
+                    c = http.client.HTTPConnection("127.0.0.1", port, timeout=4)
+                try:
+                    headers = {"Content-Type": "application/json"} if data else {}
+                    if token:
+                        headers["Authorization"] = "Bearer " + token
+                    c.request(method, path, json.dumps(data) if data else None, headers)
+                    r = c.getresponse()
+                    return r.status, r.readline() if stream else r.read()
+                finally:
+                    c.close()
+
+            for _ in range(60):
+                if process.poll() is not None:
+                    raise RuntimeError("agent exited before the editor was ready")
+                try:
+                    if request(editor, "GET", "/")[0] == 200:
+                        break
+                except OSError:
+                    pass
+                time.sleep(.25)
+            else:
+                raise RuntimeError("agent did not start")
+
+            status, page = request(editor, "POST", "/remote-pair")
+            assert status == 200 and b"<svg" in page
+            uri = html.unescape(re.search(r'href="(phonebox-remote://[^"]+)"', page.decode()).group(1))
+            q = parse_qs(urlsplit(uri).query)
+            pin = q["fp"][0]
+            assert q["h"] == ["phone.example.org"] and q["port"] == [str(mobile)]
+            assert request(mobile, "GET", "/api/state", pin=pin)[0] == 403
+            claim = {"code": q["c"][0]}
+            status, data = request(mobile, "POST", "/api/pair/claim", claim, pin)
+            assert status == 200
+            paired = json.loads(data)
+            assert paired["hosts"] == q["h"] and paired["port"] == mobile and paired["fingerprint"] == pin
+            assert request(mobile, "POST", "/api/pair/claim", claim, pin)[0] == 403
+            token = paired["token"]
+            assert request(mobile, "GET", "/api/config", pin=pin, token=token)[0] == 200
+            assert request(mobile, "GET", "/api/stream", pin=pin, token=token, stream=True) == (200, b"event: state\n")
+            for method, path in (("GET", "/api/settings"), ("POST", "/remote-pair"),
+                                 ("POST", "/api/run/test"), ("POST", "/api/codex/hook")):
+                assert request(mobile, method, path, pin=pin, token=token)[0] == 403
+            replies = [request(mobile, "POST", "/api/pair/claim", {"code": "invalid"}, pin)[0] for _ in range(6)]
+            assert 429 in replies
+        finally:
+            if process.poll() is None:
+                process.terminate()
+            process.wait(10)
+    print("Remote TLS, pairing, replay, rate limiting, metrics stream and access boundaries passed")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])

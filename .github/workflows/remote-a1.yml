@@ -1,0 +1,81 @@
+name: PhoneBox Remote A1
+
+on:
+  push:
+    branches: [phonebox-remote-a1]
+    paths:
+      - 'agent/**'
+      - 'android/**'
+      - 'packaging/remote-a1/**'
+      - '.github/workflows/remote-a1.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    env:
+      PHONEBOX_REMOTE_VARIANT: 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - name: Build and verify signed Android package
+        env:
+          STORE_B64: ${{ secrets.REMOTE_PHONEBOX_STORE_B64 }}
+          PHONEBOX_STORE_PASSWORD: ${{ secrets.REMOTE_PHONEBOX_STORE_PASSWORD }}
+          PHONEBOX_KEY_PASSWORD: ${{ secrets.REMOTE_PHONEBOX_STORE_PASSWORD }}
+          PHONEBOX_KEY_ALIAS: phonebox-remote
+          PHONEBOX_STORE_FILE: ${{ runner.temp }}/phonebox-remote.p12
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$STORE_B64" && test -n "$PHONEBOX_STORE_PASSWORD"
+          umask 077
+          trap 'rm -f -- "$PHONEBOX_STORE_FILE"' EXIT
+          printf '%s' "$STORE_B64" | base64 -d > "$PHONEBOX_STORE_FILE"
+          unset STORE_B64
+          keytool -list -storetype PKCS12 -keystore "$PHONEBOX_STORE_FILE" -storepass:env PHONEBOX_STORE_PASSWORD -alias "$PHONEBOX_KEY_ALIAS" > /dev/null
+          cd android
+          ./gradlew --no-daemon :app:testRemoteReleaseUnitTest :app:lintRemoteRelease :app:assembleRemoteRelease
+          mkdir -p ../dist/android
+          cp app/build/outputs/apk/remote/release/app-remote-release.apk ../dist/android/PhoneBox-Remote-0.9.32-r1.apk
+          tool="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n1)"
+          cd ../dist/android
+          "$tool" verify --verbose --print-certs PhoneBox-Remote-0.9.32-r1.apk | tee signer.txt
+          grep -qi '390eb04607f44780db5fa00d6192ee193b5c05ba34c0cd7aaaeeae2f2fbc844e' signer.txt
+          sha256sum PhoneBox-Remote-0.9.32-r1.apk > SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: phonebox-remote-android
+          path: dist/android/
+          if-no-files-found: error
+  agent:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: 10.0.x
+      - name: Build and test native ARM64 agent
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          dotnet test agent/PhoneBox.Agent.Tests --nologo --filter 'FullyQualifiedName~RemotePanelTests|FullyQualifiedName~PairingTests'
+          dotnet publish agent/PhoneBox.Agent -c Release -f net10.0 -r linux-arm64 --self-contained true -p:PublishSingleFile=true -o out --nologo
+          python3 packaging/remote-a1/smoke.py "$(realpath out/PhoneBoxAgent)"
+          mkdir -p dist/agent
+          (cd out && zip -q ../dist/agent/PhoneBoxAgent-Remote-0.9.32-r1-linux-arm64.zip ./*)
+          cd dist/agent
+          sha256sum PhoneBoxAgent-Remote-0.9.32-r1-linux-arm64.zip > SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: phonebox-remote-linux-arm64
+          path: dist/agent/
+          if-no-files-found: error

@@ -44,7 +44,7 @@ public sealed class PairingCodes
     public void Cancel(long attempt) { lock (_lock) if (attempt == _attempt) _code = null; }
 
     /// <summary>True once for the current, unexpired code; a used, expired or wrong code returns false.</summary>
-    public bool Claim(string? code, long nowMs)
+    public bool Claim(string? code, long nowMs, bool invalidateOnFailure = true)
     {
         lock (_lock)
         {
@@ -52,7 +52,7 @@ public sealed class PairingCodes
             if (nowMs > _expiresAt) { _code = null; return false; }
             if (!CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(code), _code))
             {
-                if (++_failures >= MaxFailures) _code = null;
+                if (invalidateOnFailure && ++_failures >= MaxFailures) _code = null;
                 return false;
             }
             _code = null; // one phone per code

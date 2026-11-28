@@ -21,6 +21,12 @@ if (args.Contains("--print-install-dir"))
     return;
 }
 
+if (args.Contains("--remote-host"))
+{
+    await RemotePanel.RunAsync(args, Port);
+    return;
+}
+
 // Single instance: a second launch opens the running instance's settings page and exits.
 // After a restart the previous instance may still be shutting down, so wait for it briefly.
 var single = new Mutex(false, endpoint.MutexName);

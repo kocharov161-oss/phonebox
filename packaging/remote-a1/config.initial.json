@@ -1,0 +1,4 @@
+{
+  "updates": { "auto": false },
+  "ping": { "host": "", "adapters": ["enp0s6"] }
+}

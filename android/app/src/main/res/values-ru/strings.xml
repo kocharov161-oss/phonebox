@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="remote_scan_qr">Сканировать QR</string>
+    <string name="remote_scan_prompt">Наведите камеру на QR сопряжения New Oracle</string>
+    <string name="remote_scan_invalid">Этот QR не предназначен для PhoneBox Remote</string>
     <string name="pair_title">Привязать к компьютеру?</string>
     <string name="pair_message">«%1$s» по адресу %2$s (порт %3$d).\n\nУбедитесь, что в окне привязки на компьютере показан код %4$s.\n\nПродолжайте, только если вы сами начали привязку на этом компьютере.</string>
     <string name="pair_positive">Привязать</string>

@@ -1,0 +1,9 @@
+[Unit]
+Description=Block outbound connections from PhoneBox Remote
+Before=phonebox-remote.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/opt/phonebox-remote/firewall.sh block-egress
+ExecStop=/opt/phonebox-remote/firewall.sh unblock-egress
