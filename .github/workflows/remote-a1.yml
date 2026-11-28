@@ -44,7 +44,7 @@ jobs:
           trap 'rm -f -- "$PHONEBOX_STORE_FILE"' EXIT
           printf '%s' "$STORE_B64" | base64 -d > "$PHONEBOX_STORE_FILE"
           unset STORE_B64
-          keytool -list -storetype PKCS12 -keystore "$PHONEBOX_STORE_FILE" -storepass:env PHONEBOX_STORE_PASSWORD -alias "$PHONEBOX_KEY_ALIAS" > /dev/null
+          keytool -list -storetype PKCS12 -keystore "$PHONEBOX_STORE_FILE" -storepass:env PHONEBOX_STORE_PASSWORD -alias "$PHONEBOX_KEY_ALIAS"
           cd android
           ./gradlew --no-daemon :app:testRemoteReleaseUnitTest :app:lintRemoteRelease :app:assembleRemoteRelease
           mkdir -p ../dist/android
