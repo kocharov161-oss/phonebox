@@ -1,6 +1,6 @@
 [Unit]
 Description=Permit direct public TLS for PhoneBox Remote
-BindsTo=phonebox-remote.service
+Wants=phonebox-remote.service
 After=phonebox-remote.service
 
 [Service]
