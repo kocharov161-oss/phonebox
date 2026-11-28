@@ -34,7 +34,6 @@ jobs:
           STORE_B64: ${{ secrets.REMOTE_PHONEBOX_STORE_B64 }}
           PHONEBOX_STORE_PASSWORD: ${{ secrets.REMOTE_PHONEBOX_STORE_PASSWORD }}
           PHONEBOX_KEY_PASSWORD: ${{ secrets.REMOTE_PHONEBOX_STORE_PASSWORD }}
-          PHONEBOX_KEY_ALIAS: phonebox-remote
           PHONEBOX_STORE_FILE: ${{ runner.temp }}/phonebox-remote.p12
         shell: bash
         run: |
@@ -44,7 +43,10 @@ jobs:
           trap 'rm -f -- "$PHONEBOX_STORE_FILE"' EXIT
           printf '%s' "$STORE_B64" | base64 -d > "$PHONEBOX_STORE_FILE"
           unset STORE_B64
-          keytool -list -storetype PKCS12 -keystore "$PHONEBOX_STORE_FILE" -storepass:env PHONEBOX_STORE_PASSWORD -alias "$PHONEBOX_KEY_ALIAS"
+          list="$(keytool -J-Duser.language=en -J-Duser.country=US -list -v -storetype PKCS12 -keystore "$PHONEBOX_STORE_FILE" -storepass:env PHONEBOX_STORE_PASSWORD)"
+          mapfile -t aliases < <(printf '%s\n' "$list" | awk '/^Alias name: / { sub(/^Alias name: /, ""); alias=$0 } /^Entry type: PrivateKeyEntry$/ { print alias }')
+          test "${#aliases[@]}" -eq 1
+          export PHONEBOX_KEY_ALIAS="${aliases[0]}"
           cd android
           ./gradlew --no-daemon :app:testRemoteReleaseUnitTest :app:lintRemoteRelease :app:assembleRemoteRelease
           mkdir -p ../dist/android
