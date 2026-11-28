@@ -25,6 +25,8 @@ class AgentStream(
      *  what is copied in the gap would be lost. */
     private val rotateOnWifi: Boolean = true,
     private val wifiRotateMs: Long = WIFI_ROTATE_MS,
+    /** On paths that fail live streams but still deliver HTTPS, give the panel's polling fallback time to work. */
+    private val backOffUnstableStreams: Boolean = false,
     /** Where the last SSE `id:` this stream delivered is kept, for a `Last-Event-ID` header on the next connection (the
      *  agent then replays what came in between). Null for the panel's stream: no ids are kept and no header is sent. One
      *  [EventIds] can outlive the stream, so a replacement stream in the same process resumes where this one ended. */
@@ -103,11 +105,13 @@ class AgentStream(
     private fun loop(gen: Int) {
         val alive = { running && gen == generation }
         var failures = 0 // in a row, for the backoff
+        var unstableStreams = 0
         while (alive()) {
             var opened = false
             var failedWith: Int? = null // the HTTP status of a refused attempt; null with failed = no route
             var failed = false
             var endReason = "eof"
+            var openedAt = 0L
             var body: Closeable? = null
             try {
                 // the link asks for the id of the computer each attempt reaches (USB first, then Wi-Fi): they can differ
@@ -127,6 +131,7 @@ class AgentStream(
                         body = reply.body
                         current = body
                         opened = true
+                        openedAt = android.os.SystemClock.elapsedRealtime()
                         true
                     }
                 }
@@ -165,11 +170,17 @@ class AgentStream(
                 synchronized(gate) { if (current === body) current = null } // a newer thread may own it already
             }
             if (opened) dispatch(gen, "close", """{"reason":"$endReason"}""")
+            if (opened && backOffUnstableStreams) {
+                unstableStreams = if (android.os.SystemClock.elapsedRealtime() - openedAt >= 120_000L) 0
+                    else minOf(unstableStreams + 1, 5)
+            }
             if (opened) failures = 0
             // under the gate, like dispatch: stop() then waits for a report in flight, and none is made after it returns (a late
             // one would overwrite the state of a stopped or replacement stream). [onFailure] must not block either.
             else if (failed) synchronized(gate) { if (alive()) onFailure?.invoke(failedWith) }
             val wait = when {
+                opened && unstableStreams >= 2 -> 30_000L shl (unstableStreams - 2)
+                !opened && unstableStreams >= 2 -> 30_000L
                 opened -> 300L
                 failedWith == 403 -> refusedRetryMs
                 else -> minOf(retryMaxMs, retryMinMs shl minOf(failures, 16))

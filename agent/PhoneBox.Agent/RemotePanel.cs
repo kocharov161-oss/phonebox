@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Threading.RateLimiting;
+using Microsoft.AspNetCore.ResponseCompression;
 
 namespace PhoneBox.Agent;
 
@@ -58,6 +59,12 @@ internal sealed class RemotePanel(string host, int publicPort, int editorPort, s
 
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.AddFilter("Microsoft.AspNetCore", LogLevel.Warning);
+        builder.Services.AddResponseCompression(options =>
+        {
+            options.EnableForHttps = true;
+            options.MimeTypes = ["application/json"];
+            options.Providers.Add<GzipCompressionProvider>();
+        });
         builder.Services.AddSingleton(new ConfigStore(config));
         var view = Arg("--monitoring-view") ?? "/run/icc-view/panel.json";
         builder.Services.AddSingleton(services => new RemoteMonitoringView(view, services.GetRequiredService<ConfigStore>()));
@@ -77,6 +84,9 @@ internal sealed class RemotePanel(string host, int publicPort, int editorPort, s
             k.Listen(bind, remotePort, listen => listen.UseHttps(cert));
         });
         var app = builder.Build();
+        // These fixed read-only projections contain no credentials, reflected inputs or pairing material.
+        app.UseWhen(ctx => ctx.Request.Method == "GET" && ctx.Request.Path.Value is "/api/config" or "/api/push",
+            appBranch => appBranch.UseResponseCompression());
         app.Run(panel.HandleAsync);
         await app.RunAsync();
     }

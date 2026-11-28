@@ -3088,6 +3088,7 @@ export function applyState(s, replayGen = null) {
   if (remotePanel()) {
     remoteStateAt = performance.now();
     remoteProbe = null;
+    remoteProbeFailures = 0;
   }
   media = mediaFrom(media, shownMedia);
   setOnline(true);
@@ -3131,7 +3132,7 @@ export function applyState(s, replayGen = null) {
 // Live stream from the Android shell (see AgentStream.kt); polling below is the fallback when it is not running.
 export let streamOn = false;
 export let lastStateAt = 0;
-let remoteStateAt = null, remoteProbe = null, remoteMismatchAt = null, remoteStatus = null;
+let remoteStateAt = null, remoteProbe = null, remoteMismatchAt = null, remoteStatus = null, remoteProbeFailures = 0;
 const remoteText = {
   connected: ['Соединение установлено', 'Connected'],
   reconnecting: ['Восстановление соединения', 'Reconnecting'],
@@ -3147,7 +3148,8 @@ function updateRemoteStatus() {
   remoteMismatchAt = mismatch ? (remoteMismatchAt ?? now) : null;
   const status = fresh
     ? remoteMismatchAt !== null && now - remoteMismatchAt >= 3000 ? 'stale' : 'connected'
-    : remoteProbe === 'failed' ? 'unavailable' : remoteProbe === 'http' ? 'stale' : 'reconnecting';
+    : remoteProbe === 'failed' && remoteProbeFailures >= 2 ? 'unavailable'
+      : remoteProbe === 'http' ? 'stale' : 'reconnecting';
   const badge = $('remote-transport');
   document.body.classList.add('remote-panel');
   badge.hidden = false;
@@ -3209,6 +3211,7 @@ export async function poll() {
   if (idle()) { setTimeout(poll, 2000); return; }
   if (!streaming() || evReplay) {
     const replay = evReplay, gen = evGen;
+    const remoteBeforePoll = remoteStateAt;
     try {
       const s = await api('/state' + (replay ? '?ev=0' : evSeq != null ? '?ev=' + evSeq : ''));
       // disarm only when this replay's own answer applied: a stale answer or a restart armed meanwhile keeps it
@@ -3217,7 +3220,10 @@ export async function poll() {
     }
     catch (e) {
       if (remotePanel()) {
-        remoteProbe = e.status && e.status !== 503 && e.status !== 502 ? 'http' : 'failed';
+        if (remoteStateAt === remoteBeforePoll) {
+          remoteProbe = e.status && e.status !== 503 && e.status !== 502 ? 'http' : 'failed';
+          remoteProbeFailures = remoteProbe === 'failed' ? remoteProbeFailures + 1 : 0;
+        }
         updateRemoteStatus();
       } else if (!streaming()) setOnline(false);
     }
@@ -3247,7 +3253,7 @@ buildLayout();
 applyDisplay();
 tick();
 setInterval(updateRemoteStatus, 500);
-setInterval(() => { if (remotePanel() && !idle() && remoteStatus === 'connected') console.info('phonebox-remote heartbeat'); }, 30000);
+setInterval(() => { if (remotePanel() && !idle() && remoteStatus === 'connected') console.info('phonebox-remote heartbeat'); }, 15000);
 loadWeather();
 setInterval(loadWeather, 15 * 60_000);
 setInterval(() => { if (!nightOn && !idle()) { emit('fast'); beat(); } }, 250);

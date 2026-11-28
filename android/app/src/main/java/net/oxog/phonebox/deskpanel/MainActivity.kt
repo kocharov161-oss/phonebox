@@ -429,6 +429,7 @@ class MainActivity : Activity(), SensorEventListener {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         link = AgentLink(this)
         stream = AgentStream(link, rotateOnWifi = !BuildConfig.REMOTE_VARIANT,
+            backOffUnstableStreams = BuildConfig.REMOTE_VARIANT,
             retryMaxMs = if (BuildConfig.REMOTE_VARIANT) 8000 else 2000,
             onFailure = if (BuildConfig.REMOTE_VARIANT) { code ->
                 Log.w("PhoneBoxRemote", "stream attempt failed http=${code ?: 0}")

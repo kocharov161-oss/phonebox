@@ -205,7 +205,10 @@ class AgentLink(private val context: Context) {
             if (method != "GET" || pathAndQuery.substringBefore('?') !in setOf("/api/state", "/api/config", "/api/push"))
                 return Reply(403, "application/json", ByteArrayInputStream(ByteArray(0)))
             val remote = activePc()?.takeIf { it.remote }
-            val reply = remote?.let { wifi(method, pathAndQuery, REMOTE_READ_TIMEOUT, null, null, target = it) }
+            val reply = remote?.let {
+                val headers = if (pathAndQuery.substringBefore('?') == "/api/state") mapOf("Connection" to "close") else emptyMap()
+                wifi(method, pathAndQuery, REMOTE_READ_TIMEOUT, null, null, target = it, headers = headers)
+            }
             route = if (reply == null) Route.NONE else Route.WIFI
             return reply ?: Reply(503, "application/json", ByteArrayInputStream(ByteArray(0)))
         }

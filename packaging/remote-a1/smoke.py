@@ -1,6 +1,7 @@
 """Exercise the published agent over TLS without carrying credentials into logs."""
 
 import hashlib
+import gzip
 import html
 import http.client
 import json
@@ -88,6 +89,18 @@ def main(binary):
             assert [p["id"] for p in first["config"]["pages"]] == ["first-node"]
             first_push = get("/api/push")
             assert first_push["items"]["icc-first-node-0"]["data"]["items"][0]["value"] == "2.22 %"
+            compressed = http.client.HTTPSConnection("127.0.0.1", mobile, timeout=4,
+                                                       context=ssl._create_unverified_context())
+            try:
+                compressed.connect()
+                assert hashlib.sha256(compressed.sock.getpeercert(binary_form=True)).hexdigest() == pin
+                compressed.request("GET", "/api/push", headers={
+                    "Authorization": "Bearer " + token, "Accept-Encoding": "gzip"})
+                response = compressed.getresponse()
+                assert response.status == 200 and response.getheader("Content-Encoding") == "gzip"
+                assert json.loads(gzip.decompress(response.read())) == first_push
+            finally:
+                compressed.close()
             assert get("/api/state")["pushVersion"] == first_push["version"]
             updated = view.with_suffix(".new")
             updated.write_text(json.dumps([{"id": "second-node", "name": "Second node",
