@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <string name="remote_scan_qr">Scan pairing QR</string>
-    <string name="remote_scan_prompt">Scan the QR from the New Oracle pairing page</string>
-    <string name="remote_scan_invalid">This is not a PhoneBox Remote pairing QR</string>
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <string name="remote_scan_qr" tools:ignore="MissingTranslation">Scan pairing QR</string>
+    <string name="remote_scan_prompt" tools:ignore="MissingTranslation">Scan the QR from the New Oracle pairing page</string>
+    <string name="remote_scan_invalid" tools:ignore="MissingTranslation">This is not a PhoneBox Remote pairing QR</string>
     <!-- The few strings the native Android shell shows outside the WebView panel. -->
     <string name="pair_title">Pair with a computer?</string>
     <string name="pair_message">\"%1$s\" at %2$s (port %3$d).\n\nCheck that the computer\'s pairing window shows the code %4$s.\n\nContinue only if you started pairing on that computer.</string>
