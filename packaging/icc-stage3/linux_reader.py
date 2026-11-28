@@ -62,13 +62,20 @@ def read():
                 services[fields[0]] = fields[2]
     except (OSError, subprocess.SubprocessError):
         pass
+    health = {}
+    try:
+        path = Path("/var/lib/icc-health/status.json")
+        if path.stat().st_size <= 4096:
+            health = json.loads(path.read_bytes())
+    except (OSError, ValueError):
+        pass
     return {
         "cpu_total": sum(cpu), "cpu_busy": sum(cpu) - cpu[3] - cpu[4],
         "mem_total": mem.get("MemTotal"), "mem_available": mem.get("MemAvailable"),
         "uptime": float(Path("/proc/uptime").read_text().split()[0]),
         "disks": filesystems, "links": links, "interface": default[0] if default else None,
         "temperatures": temperatures,
-        "gpus": gpus, "services": services,
+        "gpus": gpus, "services": services, "health": health,
     }
 
 

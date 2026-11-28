@@ -1,0 +1,21 @@
+[Unit]
+Description=Read SMART and Restic metadata for Infrastructure Control Center
+
+[Service]
+Type=oneshot
+StateDirectory=icc-health
+StateDirectoryMode=0755
+ExecStart=/usr/bin/python3 /usr/local/libexec/icc-icebook-health
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+DevicePolicy=closed
+DeviceAllow=/dev/nvme0n1 rw
+DeviceAllow=/dev/sda rw
+IPAddressDeny=any
+TimeoutStartSec=90
+UMask=0077

@@ -11,6 +11,7 @@ import math
 import os
 from pathlib import Path
 import re
+import shlex
 import ssl
 import subprocess
 import sys
@@ -31,6 +32,7 @@ UNIT = re.compile(r"[a-zA-Z0-9@_.-]{1,128}\.service\Z")
 STATUS = {
     "ok": ("Доступен", "ok"),
     "unreachable": ("Недоступен", "error"),
+    "http-error": ("Ошибка HTTP", "error"),
     "auth": ("Сбой авторизации", "error"),
     "identity": ("Ключ хоста не совпал или отсутствует", "error"),
     "timeout": ("Тайм-аут", "warn"),
@@ -68,7 +70,7 @@ def registry(path):
             raise ValueError("target ID/name")
         if node["lifecycle"] not in {"active", "pending", "disabled"}:
             raise ValueError("target lifecycle")
-        if node["kind"] not in {"local", "ssh", "https", "unconfigured"}:
+        if node["kind"] not in {"local", "ssh", "router", "https", "unconfigured"}:
             raise ValueError("target kind")
         if node["lifecycle"] == "active" and node["kind"] == "unconfigured":
             raise ValueError("active target is unconfigured")
@@ -79,6 +81,10 @@ def registry(path):
                 raise ValueError("SSH destination")
             if node["credential"] != "icc-reader" or node["account"] != "icc-reader":
                 raise ValueError("unsupported SSH credential reference")
+        if node["kind"] == "router":
+            if (not ADDRESS.fullmatch(node["relay_address"]) or not ADDRESS.fullmatch(node["address"])
+                    or node["account"] != "root" or node["credential"] != "icc-netcraze"):
+                raise ValueError("router relay or credential reference")
         if node["kind"] == "https":
             uri = urllib.parse.urlsplit(node["url"])
             if uri.scheme != "https" or not uri.hostname or uri.username or uri.fragment:
@@ -104,11 +110,16 @@ def collect(node):
             cause = getattr(error, "reason", error)
             raise ObservationError("timeout" if isinstance(cause, TimeoutError) else "unreachable") from None
         return {"http": status, "latency": time.monotonic() - t0}
-    args = ["/usr/bin/ssh", "-F", "/dev/null", "-T", "-i", str(STATE / "id_ed25519"),
+    settings = ["/usr/bin/ssh", "-F", "/dev/null", "-T",
             "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=yes",
             "-o", f"UserKnownHostsFile={STATE / 'known_hosts'}", "-o", "UpdateHostKeys=no",
-            "-o", "ConnectTimeout=4", "-o", "ClearAllForwardings=yes", "-o", "RequestTTY=no",
-            "-p", str(node["port"]), f"{node['account']}@{node['address']}"]
+            "-o", "ConnectTimeout=4", "-o", "ClearAllForwardings=yes", "-o", "RequestTTY=no"]
+    if node["kind"] == "router":
+        jump = [*settings, "-i", str(STATE / "id_ed25519"), "icc-router-relay@" + node["relay_address"]]
+        args = [*settings, "-i", str(STATE / "id_router"), "-o", "ProxyCommand=" + shlex.join(jump),
+                "-o", "HostKeyAlias=icc-netcraze", f"root@{node['address']}"]
+    else:
+        args = [*settings, "-i", str(STATE / "id_ed25519"), "-p", str(node["port"]), f"{node['account']}@{node['address']}"]
     try:
         result = subprocess.run(args, capture_output=True, timeout=8)
     except subprocess.TimeoutExpired:
@@ -176,9 +187,19 @@ def observation(node, value, previous, now):
         if tunnel in value.get("links", {}):
             metrics[("tunnel_receive_bytes_total", "interface", tunnel)] = value["links"][tunnel][0]
             metrics[("tunnel_transmit_bytes_total", "interface", tunnel)] = value["links"][tunnel][1]
-    for key in ("backup_service_success", "backup_service_last_run_seconds"):
-        if key in value:
-            metrics[key] = value[key]
+    if node.get("backup"):
+        health = value.get("health", {})
+        backup = health.get("backup", {})
+        if 0 <= now - backup.get("at", 0) < 7 * 3600:
+            metrics["backup_repository_readable"] = int(backup.get("status") == "ok")
+            if backup.get("last_snapshot"):
+                metrics["backup_last_snapshot_seconds"] = backup["last_snapshot"]
+        for disk, report in health.get("smart", {}).items():
+            if 0 <= now - report.get("at", 0) < 70 * 60:
+                if isinstance(report.get("passed"), bool):
+                    metrics[("smart_passed", "device", disk)] = int(report["passed"])
+                elif report.get("status") == "standby":
+                    metrics[("smart_standby", "device", disk)] = 1
     return metrics
 
 
@@ -283,11 +304,16 @@ def pages(targets, results, counters, events, now):
     for code, node in nodes:
         if node.get("backup"):
             values = counters.get(code, {}) if status(code, node) == "ok" else {}
-            success = values.get("backup_service_success")
-            last = values.get("backup_service_last_run_seconds")
-            backup.extend([row(node["name"] + " · служба", "Успех" if success == 1 else
-                               "Ошибка" if success == 0 else "Нет данных"),
-                           row("Последний запуск службы", utc(last)), row("SMART и снимок Restic", "Отдельная проверка ожидается")])
+            success = values.get("backup_repository_readable")
+            last = values.get("backup_last_snapshot_seconds")
+            backup.extend([row(node["name"] + " · Restic", "Снимок найден" if success == 1 else
+                               "Репозиторий недоступен или пуст" if success == 0 else "Нет данных"),
+                           row("Последний снимок", utc(last))])
+            for disk in ("NVMe", "Backup HDD"):
+                passed = values.get(("smart_passed", "device", disk))
+                sleeping = values.get(("smart_standby", "device", disk)) == 1
+                backup.append(row(f"SMART · {disk}", "OK" if passed == 1 else "Ошибка" if passed == 0
+                                  else "Диск в режиме ожидания" if sleeping else "Нет данных"))
     beget = []
     for code, node in nodes:
         if node.get("group") == "beget":
@@ -300,9 +326,9 @@ def pages(targets, results, counters, events, now):
         {"id": "network", "name": "Сеть", "rows": network},
         {"id": "backups", "name": "Резервные копии", "rows": backup},
         {"id": "sites", "name": "Сайты", "rows": [
-            row(node["name"], f"HTTP {counters[code]['http_status']} · {utc(results[code][2])}"
-                if code in counters and status(code, node) == "ok" else STATUS[status(code, node)][0])
-            for code, node in sites]},
+            row(node["name"], f"HTTP {counters[code]['http_status']} · {utc(results[code][3])}"
+                if code in counters and status(code, node) in ("ok", "http-error") else STATUS[status(code, node)][0],
+                STATUS[status(code, node)][1]) for code, node in sites]},
         {"id": "events", "name": "События", "rows": [
             row(event["name"], f"{utc(event['at'])} · {STATUS[event['state']][0]}", STATUS[event["state"]][1])
             for event in reversed(events[-30:])]},
@@ -371,7 +397,7 @@ def run(path):
                         sample = completed.result()
                         counters[code] = observation(node, sample, previous.get(code), now)
                         previous[code] = (sample, now)
-                        state = "unreachable" if node["kind"] == "https" and sample["http"] >= 400 else "ok"
+                        state = "http-error" if node["kind"] == "https" and sample["http"] >= 400 else "ok"
                         results[code] = (state, now, now if state == "ok" else (prior[2] if prior else None), now)
                     except ObservationError as error:
                         state = str(error)

@@ -1,7 +1,7 @@
 # Infrastructure Control Center
 
 New Oracle runs the collector and Prometheus as separate services. The collector exposes
-(127.0.0.1:9185) and writes a display-only projection under (/run/icc-view). The Remote agent
+`127.0.0.1:9185` and writes a display-only projection under `/run/icc-view`. The Remote agent
 reads that file and serves existing PhoneBox page and pushed-value formats to paired devices.
 Keep the registry root-owned. The collector has no control endpoints.
 
@@ -29,6 +29,16 @@ a password-locked account with exactly one authorized key restricted by source, 
 command and `restrict`. The reader ignores supplied commands and does not use sudo.
 Root keeps ownership of the account's home, SSH directory, and authorized_keys.
 
+For Netcraze, use a separate A1 key and pin the router behind the `icc-netcraze` host-key alias.
+The dedicated Laboratory account runs only `nc` to the existing loopback reverse SSH listener.
+Netcraze's Dropbear key is forced to run `netcraze_reader.sh` and disallows PTY and forwarding.
+Back up both authorization files before changing either. The router uses its existing tunnel.
+
+ICEBOOK uses the optional `icc-icebook-health` timer and its root-owned local status file.
+NVMe or HDD SMART is checked every 30 minutes with standby detection. The local Restic
+repository is read every six hours with cache and locking disabled. The status file contains
+the latest observed snapshot time and SMART summaries. It excludes credentials and snapshot lists.
+
 A healthy collector produces `icc_target_up`, resource measurements and a last-success time.
 Interface drop counters indicate local drops. Verify VPN paths against tunnel-specific
 observations where available. The reader only reports backup or disk-health evidence provided
@@ -38,3 +48,6 @@ For rollback, restore the previous verified PhoneBox binary and restart the Remo
 retaining its state and keys. Disable and stop `icc-prometheus.service` and
 `icc-collector.service` and preserve their state. Disable one target via the registry
 before removing its dedicated key. Preserve the original SSH access path on every target.
+ICEBOOK's WAN allowlist rollback requires validating the saved configuration before reloading
+the separate WAN service. On Netcraze remove only the tagged ICC key and retain the other
+Dropbear keys. On Laboratory remove the dedicated relay key when retiring that route.

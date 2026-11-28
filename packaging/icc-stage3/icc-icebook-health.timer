@@ -1,0 +1,10 @@
+[Unit]
+Description=Sample ICEBOOK SMART and Restic metadata
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=30min
+AccuracySec=2min
+
+[Install]
+WantedBy=timers.target
