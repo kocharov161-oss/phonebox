@@ -102,6 +102,32 @@ def main(binary):
             assert get("/api/state")["cfgVersion"] == second["version"]
             assert set(get("/api/push")["items"]) == {"icc-second-node-0"}
             assert request(mobile, "GET", "/api/stream", pin=pin, token=token, stream=True) == (200, b"event: state\n")
+            def open_stream():
+                conn = http.client.HTTPSConnection("127.0.0.1", mobile, timeout=3,
+                                                    context=ssl._create_unverified_context())
+                conn.connect()
+                assert hashlib.sha256(conn.sock.getpeercert(binary_form=True)).hexdigest() == pin
+                conn.request("GET", "/api/stream", headers={"Authorization": "Bearer " + token})
+                response = conn.getresponse()
+                assert response.status == 200 and response.readline() == b"event: state\n"
+                assert response.readline().startswith(b"data:")
+                assert response.readline() == b"\n"
+                return conn, response
+
+            old, old_stream = open_stream()
+            try:
+                new, new_stream = open_stream()
+                try:
+                    try:
+                        old_line = old_stream.readline()
+                    except (http.client.HTTPException, ConnectionError):
+                        old_line = b""
+                    assert old_line == b"", "a replaced stream kept its old connection"
+                    assert new_stream.readline() == b"event: state\n"
+                finally:
+                    new.close()
+            finally:
+                old.close()
             for method, path in (("GET", "/api/settings"), ("POST", "/remote-pair"),
                                  ("PUT", "/api/push/test"), ("POST", "/api/push"),
                                  ("POST", "/api/run/test"), ("POST", "/api/codex/hook")):

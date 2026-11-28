@@ -14,10 +14,9 @@ internal sealed class RemotePanel(string host, int publicPort, int editorPort, s
     private readonly FixedWindowRateLimiter _claims = new(Window(32));
     private readonly PartitionedRateLimiter<IPAddress> _sources = PartitionedRateLimiter.Create<IPAddress, IPAddress>(
         address => RateLimitPartition.GetFixedWindowLimiter(address, _ => Window(5)));
-    private readonly ConcurrencyLimiter _streams = new(new ConcurrencyLimiterOptions
-    {
-        PermitLimit = 8, QueueLimit = 0,
-    });
+    private const int MaxStreamingDevices = 8;
+    private readonly Lock _streamLock = new();
+    private readonly Dictionary<string, HttpContext> _streams = [];
 
     private static FixedWindowRateLimiterOptions Window(int limit) => new()
     {
@@ -204,21 +203,29 @@ internal sealed class RemotePanel(string host, int publicPort, int editorPort, s
     private static object State(HttpContext ctx, RemoteMonitoringView.Frame frame) => new
     {
         ts = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), host = "New Oracle", os = AppPaths.Os,
-        cfgVersion = frame.ConfigVersion, pushVersion = frame.PushVersion, events = Array.Empty<object>(),
+        cfgVersion = frame.ConfigVersion, pushVersion = frame.PushVersion,
+        monitoringReady = frame.Items.Count != 0, events = Array.Empty<object>(),
         rules = Array.Empty<object>(), pc = ctx.RequestServices.GetRequiredService<SystemMonitor>().Snapshot(),
     };
 
     private async Task StreamAsync(HttpContext ctx, RemoteMonitoringView view)
     {
-        using var slot = _streams.AttemptAcquire();
-        if (!slot.IsAcquired)
+        var device = Convert.ToHexString(SHA256.HashData(Encoding.ASCII.GetBytes(ctx.Request.Headers.Authorization.ToString())));
+        HttpContext? previous;
+        lock (_streamLock)
         {
-            ctx.Response.StatusCode = StatusCodes.Status429TooManyRequests;
-            return;
+            if (!_streams.TryGetValue(device, out previous) && _streams.Count >= MaxStreamingDevices)
+            {
+                ctx.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+                return;
+            }
+            _streams[device] = ctx;
+            // A reconnect supersedes its undeliverable old TCP connection immediately. Distinct paired devices
+            // still have independent slots; slow clients cannot occupy multiple slots with the same credential.
+            previous?.Abort();
         }
-        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted,
-            ctx.RequestServices.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping);
-        var ct = lifetime.Token;
+        using var stopping = ctx.RequestServices.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping.Register(ctx.Abort);
+        var ct = ctx.RequestAborted;
         ctx.Response.ContentType = "text/event-stream";
         using var signal = new SemaphoreSlim(0, 1);
         void Poke()
@@ -236,7 +243,13 @@ internal sealed class RemotePanel(string host, int publicPort, int editorPort, s
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
-        finally { StateSignal.Changed -= Poke; }
+        finally
+        {
+            StateSignal.Changed -= Poke;
+            lock (_streamLock)
+                if (_streams.TryGetValue(device, out var active) && ReferenceEquals(active, ctx))
+                    _streams.Remove(device);
+        }
     }
 }
 

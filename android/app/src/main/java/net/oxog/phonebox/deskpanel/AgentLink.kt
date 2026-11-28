@@ -147,6 +147,13 @@ class AgentLink(private val context: Context) {
     fun stream(path: String, readTimeoutMs: Int = STREAM_READ_TIMEOUT, resumeFor: (String) -> String? = { null }): Stream? {
         fun resume(computer: String) = resumeFor(computer)?.let { mapOf("Last-Event-ID" to it) } ?: emptyMap()
         val wifiPc = activePc()
+        if (BuildConfig.REMOTE_VARIANT) {
+            val remote = wifiPc?.takeIf { it.remote } ?: return null
+            val reply = wifi("GET", path, readTimeoutMs, null, null, target = remote,
+                headers = resume(remote.id).plus("Accept" to "text/event-stream"))
+            route = if (reply == null) Route.NONE else Route.WIFI
+            return reply?.let { Stream(Route.WIFI, it, remote.id) }
+        }
         var usbRefusal: Stream? = null
         UsbKey.pin(context)?.let { pin ->
             usb("GET", path, readTimeoutMs, null, null, resume(pin), pin)?.let { reply ->
@@ -194,6 +201,14 @@ class AgentLink(private val context: Context) {
     }
 
     fun request(method: String, pathAndQuery: String, body: ByteArray?, contentType: String?): Reply {
+        if (BuildConfig.REMOTE_VARIANT) {
+            if (method != "GET" || pathAndQuery.substringBefore('?') !in setOf("/api/state", "/api/config", "/api/push"))
+                return Reply(403, "application/json", ByteArrayInputStream(ByteArray(0)))
+            val remote = activePc()?.takeIf { it.remote }
+            val reply = remote?.let { wifi(method, pathAndQuery, REMOTE_READ_TIMEOUT, null, null, target = it) }
+            route = if (reply == null) Route.NONE else Route.WIFI
+            return reply ?: Reply(503, "application/json", ByteArrayInputStream(ByteArray(0)))
+        }
         if (method == "POST" && pathAndQuery == "/api/bridge/clipboard")
             return sendBridgeClipboard(pathAndQuery, body, contentType)
         usb(method, pathAndQuery, 4000, body, contentType)?.let {
@@ -350,6 +365,14 @@ class AgentLink(private val context: Context) {
                 c.setRequestProperty("Authorization", "Bearer $token")
                 headers.forEach { (name, value) -> c.setRequestProperty(name, value) }
                 val r = send(c, method, readTimeout, body, contentType)
+                if (pc.remote && pathAndQuery.substringBefore('?') == "/api/stream") {
+                    val streamBody = object : java.io.FilterInputStream(r.body) {
+                        override fun close() {
+                            try { c.disconnect() } finally { super.close() }
+                        }
+                    }
+                    return Reply(r.code, r.contentType, streamBody, r.headers)
+                }
                 if (target == null) preferredHost = i
                 return r
             } catch (e: Exception) {
@@ -758,6 +781,7 @@ class AgentLink(private val context: Context) {
         private const val USB_BASE = "https://127.0.0.1:8765"
         /** The agent sends "state" every second, so a silent connection for this long is dead. */
         const val STREAM_READ_TIMEOUT = 8000
+        private const val REMOTE_READ_TIMEOUT = 2000
         /** The paired computers' preferences. Each AgentLink reads them once, so the clipboard service watches them for changes. */
         const val PAIRING_PREFS = "pairing"
     }

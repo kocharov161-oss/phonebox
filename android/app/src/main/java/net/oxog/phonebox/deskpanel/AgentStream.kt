@@ -107,6 +107,7 @@ class AgentStream(
             var opened = false
             var failedWith: Int? = null // the HTTP status of a refused attempt; null with failed = no route
             var failed = false
+            var endReason = "eof"
             var body: Closeable? = null
             try {
                 // the link asks for the id of the computer each attempt reaches (USB first, then Wi-Fi): they can differ
@@ -146,7 +147,10 @@ class AgentStream(
                                 event = "message"
                                 data.setLength(0)
                                 id = null
-                                if (rotateOnWifi && route == AgentLink.Route.WIFI && System.currentTimeMillis() - since > wifiRotateMs) break
+                                if (rotateOnWifi && route == AgentLink.Route.WIFI && System.currentTimeMillis() - since > wifiRotateMs) {
+                                    endReason = "rotation"
+                                    break
+                                }
                             }
                             line.startsWith("event:") -> event = line.substring(6).trim()
                             line.startsWith("data:") -> data.append(line.substring(5).trimStart())
@@ -154,12 +158,13 @@ class AgentStream(
                         }
                     }
                 }
-            } catch (_: Exception) {
+            } catch (error: Exception) {
+                endReason = if (error is java.net.SocketTimeoutException) "timeout" else "io"
                 if (!opened) failed = true // an error before the connection was usable counts as unreachable
             } finally {
                 synchronized(gate) { if (current === body) current = null } // a newer thread may own it already
             }
-            if (opened) dispatch(gen, "close", "{}")
+            if (opened) dispatch(gen, "close", """{"reason":"$endReason"}""")
             if (opened) failures = 0
             // under the gate, like dispatch: stop() then waits for a report in flight, and none is made after it returns (a late
             // one would overwrite the state of a stopped or replacement stream). [onFailure] must not block either.

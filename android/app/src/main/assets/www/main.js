@@ -157,13 +157,16 @@ export async function safeFetch(url, opts = {}) {
   }
 }
 
-export async function api(path, method = 'GET', timeout = 2500) {
+const remotePanel = () => window.__phoneboxRemote === true;
+
+export async function api(path, method = 'GET', timeout = remotePanel() ? 4000 : 2500) {
   const ctl = new AbortController();
   const t = setTimeout(() => ctl.abort(), timeout);
   // The deadline rejects the caller itself instead of only aborting the request. Aborting is not enough: a body
   // that started arriving can leave the read pending after the signal fires, and a caller waiting on it never
   // reaches its own finally - that is what left the approval poll switched off for good.
-  const deadline = new Promise((_, fail) => setTimeout(() => fail(new Error('timeout')), timeout));
+  let deadlineTimer;
+  const deadline = new Promise((_, fail) => { deadlineTimer = setTimeout(() => fail(new Error('timeout')), timeout); });
   try {
     const work = (async () => {
       const r = await fetch(API + path, { method, signal: ctl.signal, cache: 'no-store', headers: PANEL_HEADERS });
@@ -175,7 +178,7 @@ export async function api(path, method = 'GET', timeout = 2500) {
     })();
     work.catch(() => {}); // whichever side loses the race must not surface as an unhandled rejection
     return await Promise.race([work, deadline]);
-  } finally { clearTimeout(t); }
+  } finally { clearTimeout(t); clearTimeout(deadlineTimer); }
 }
 
 export const haptic = () => { try { bridge && bridge.haptic(); } catch (_) {} };
@@ -2935,8 +2938,10 @@ export function localWriteStored(v) {
   writeBarrier = configRequest + 1;
 }
 
+let configLoading = false;
 export async function loadConfig() {
-  if (PREVIEW) return;
+  if (PREVIEW || (remotePanel() && configLoading)) return;
+  configLoading = true;
   const request = ++configRequest;
   try {
     const r = await api('/config');
@@ -2955,7 +2960,7 @@ export async function loadConfig() {
       }
       loadWeather();
     }
-  } catch (_) {}
+  } catch (_) {} finally { configLoading = false; }
 }
 
 // All-day events have a date but no time zone: the agent sends the UTC midnight of that date. Show them on that date in
@@ -2997,8 +3002,10 @@ export async function loadProcs() {
   try { D.procs = await api('/procs?top=150'); emit('procs'); } catch (_) {}
 }
 
-let pushRequest = 0, appliedPushRequest = 0;
+let pushRequest = 0, appliedPushRequest = 0, pushLoading = false;
 export async function loadPush() {
+  if (remotePanel() && pushLoading) return;
+  pushLoading = true;
   const req = ++pushRequest;
   try {
     const r = await api('/push');
@@ -3007,7 +3014,7 @@ export async function loadPush() {
     D.push = r.items || {};
     pushVersion = r.version;
     emit('push');
-  } catch (_) {}
+  } catch (_) {} finally { pushLoading = false; }
 }
 
 // ---------------------------------------------------------------- Wake-on-LAN
@@ -3054,7 +3061,10 @@ export function setOnline(on) {
   document.body.classList.toggle('offline', !on);
   if (on) { wakeAt = 0; clearInterval(wakeTicker); wakeTicker = 0; }
   wakeRender();
-  if (on && online !== true) { loadConfig(); loadQuotas(); loadWork(); loadPush(); loadApprovals(); loadCalendar(); }
+  if (on && online !== true) {
+    loadConfig(); loadPush();
+    if (!remotePanel()) { loadQuotas(); loadWork(); loadApprovals(); loadCalendar(); }
+  }
   const changed = online !== on;
   if (!on && changed) unreachableSince = unreachableSince || Date.now();
   if (on && changed) unreachableSince = 0;
@@ -3075,6 +3085,10 @@ export function applyState(s, replayGen = null) {
   if (!fresh) return replayGen === evGen;
   const shownMedia = effectiveMedia(s.media); // s.media stays the agent's own reading (see above)
   D.state = s;
+  if (remotePanel()) {
+    remoteStateAt = performance.now();
+    remoteProbe = null;
+  }
   media = mediaFrom(media, shownMedia);
   setOnline(true);
   if (s.cfgVersion !== undefined && cfgVersion !== null && s.cfgVersion !== cfgVersion) loadConfig();
@@ -3117,11 +3131,44 @@ export function applyState(s, replayGen = null) {
 // Live stream from the Android shell (see AgentStream.kt); polling below is the fallback when it is not running.
 export let streamOn = false;
 export let lastStateAt = 0;
+let remoteStateAt = null, remoteProbe = null, remoteMismatchAt = null, remoteStatus = null;
+const remoteText = {
+  connected: ['Соединение установлено', 'Connected'],
+  reconnecting: ['Восстановление соединения', 'Reconnecting'],
+  unavailable: ['Сервер недоступен', 'Server unavailable'],
+  stale: ['Данные устарели', 'Data is stale'],
+};
+function updateRemoteStatus() {
+  if (!remotePanel() || idle()) return;
+  const now = performance.now();
+  const fresh = remoteStateAt !== null && now - remoteStateAt < 3000;
+  const view = D.state;
+  const mismatch = view && (view.monitoringReady === false || view.cfgVersion !== cfgVersion || view.pushVersion !== pushVersion);
+  remoteMismatchAt = mismatch ? (remoteMismatchAt ?? now) : null;
+  const status = fresh
+    ? remoteMismatchAt !== null && now - remoteMismatchAt >= 3000 ? 'stale' : 'connected'
+    : remoteProbe === 'failed' ? 'unavailable' : remoteProbe === 'http' ? 'stale' : 'reconnecting';
+  const badge = $('remote-transport');
+  document.body.classList.add('remote-panel');
+  badge.hidden = false;
+  badge.dataset.status = status;
+  const label = remoteText[status][LOCALE.toLowerCase().startsWith('ru') ? 0 : 1];
+  if (badge.textContent !== label) badge.textContent = label;
+  if (remoteStatus !== status) {
+    remoteStatus = status;
+    console.info('phonebox-remote ' + status);
+  }
+  if (status === 'unavailable' && online !== false) setOnline(false);
+}
 window.onAgentStream = (event, data) => {
   // the stream can send events before its first state (Program.cs sends the backlog first): an event that is only
   // new to this run would dispatch now and again when the replay delivers it — hold them until the state decides
   if (event === 'open') { streamOn = true; evPre = []; return; }
-  if (event === 'close') { streamOn = false; return; }
+  if (event === 'close') {
+    streamOn = false;
+    if (remotePanel()) { remoteStateAt = null; remoteProbe = null; updateRemoteStatus(); }
+    return;
+  }
   let d;
   try { d = JSON.parse(data); } catch (_) { return; }
   if (event === 'state') { applyState(d); for (const e of evPre || []) evOffer(e); evPre = null; }
@@ -3168,7 +3215,12 @@ export async function poll() {
       // on, and so does an answer that ends before the seqs pushed out of the full buffer — the next pass gets them
       if (applyState(s, replay ? gen : null) && replay && gen === evGen) { evReplay = s.evSeq != null && s.evSeq < evDrop; evDrop = 0; if (!evReplay) evDrain(); }
     }
-    catch (_) { if (!streaming()) setOnline(false); }
+    catch (e) {
+      if (remotePanel()) {
+        remoteProbe = e.status && e.status !== 503 && e.status !== 502 ? 'http' : 'failed';
+        updateRemoteStatus();
+      } else if (!streaming()) setOnline(false);
+    }
   }
   setTimeout(poll, 1000);
 }
@@ -3194,6 +3246,8 @@ nightBeforeBuild();
 buildLayout();
 applyDisplay();
 tick();
+setInterval(updateRemoteStatus, 500);
+setInterval(() => { if (remotePanel() && !idle() && remoteStatus === 'connected') console.info('phonebox-remote heartbeat'); }, 30000);
 loadWeather();
 setInterval(loadWeather, 15 * 60_000);
 setInterval(() => { if (!nightOn && !idle()) { emit('fast'); beat(); } }, 250);
