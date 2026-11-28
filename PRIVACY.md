@@ -4,7 +4,7 @@ PhoneBox has no accounts, no servers of its own, no telemetry, no analytics and 
 receives any data from you. This page lists every place the agent (on your computer) and the Android app (on your
 phone) connect to, so you can see exactly what leaves your machine and turn it off.
 
-Last updated: 2026-11-20 (PhoneBox 0.9.6).
+Last updated: 2026-11-26 (PhoneBox 0.9.30).
 
 ## What stays on your devices
 
@@ -70,6 +70,15 @@ Last updated: 2026-11-20 (PhoneBox 0.9.6).
   are kept; prompts, replies, thinking and tool arguments are never shown, stored or sent. Titles reach the phone only
   while **Show Antigravity chat titles on the phone** is also on; otherwise the widget shows the project name or
   `Antigravity`. Turning the setting off stops the scan.
+- **Pi sessions** (off by default; **Settings › General › Pi sessions**): while enabled, the agent scans recent
+  `*.jsonl` files under `~/.pi/agent/sessions` (or `$PI_CODING_AGENT_DIR/sessions`; a leading `~` there is expanded as
+  Pi expands it; about every 30 seconds for discovery) and follows appended records.
+  Only the working directory, session id, model and provider names, thinking level, token counters, stop reasons,
+  tool names and timestamps are kept for the panel; prompts, replies, thinking and tool arguments are never shown,
+  stored or sent. The model context window, when Pi has cached that model in its own model store (the
+  `models-store.json` next to the sessions folder; built-in models may not be there), is read from that file. Titles
+  reach the phone only while **Show Pi session titles on the phone** is
+  also on, and with it off no title is read at all. Turning the setting off stops the scan and forgets what was read.
 - **OpenCode sessions (off by default):** with Settings › General › "Show OpenCode sessions" on, the agent asks
   OpenCode's own background service — the native one, and the one inside each running WSL distro — for its recent
   sessions: the same local HTTP API the desktop app uses, authenticated with the password OpenCode wrote to
@@ -113,6 +122,11 @@ Last updated: 2026-11-20 (PhoneBox 0.9.6).
   clipboard event in memory (not the text) and sends it when it reconnects. **On Android 9 and older, every app on the
   phone can read the clipboard at any time**, not only the app in front: there, text you copy on the Mac is readable
   by all apps installed on the phone. Android 10 and later let only the app in front (and the keyboard) read it.
+- **The phone's own music in Now playing** (Android, off by default; **Phone bridge › Show the phone's music in Now
+  playing**): while it is on, the app reads the title, artist, album, position and cover picture of the song another app
+  is playing on the phone (Android's media sessions, which needs Notification access to PhoneBox) and shows it in the
+  panel's Now playing widget when the computer plays nothing; its buttons then control that app on the phone. The song
+  stays on the phone: it is not sent to the computer, stored, or logged, and nothing is read from notifications for it.
 - **Phone notifications on the computer, the phone bridge** (macOS only, off by default; **Settings › Phone bridge ›
   Show phone notifications on this Mac**): while it is on, the agent shows the call, message and app notifications your
   phone sends it, as ordinary macOS notifications: the app's name, the title (who is calling or who wrote) and the text. Only the apps you allow on the phone are sent, and only to this computer over the same USB / paired Wi-Fi
@@ -155,7 +169,7 @@ Last updated: 2026-11-20 (PhoneBox 0.9.6).
   presses a key (moving between desktops or pages). While you gesture, the agent reads the Mac's Trackpad, `com.apple.dock`
   and `com.apple.symbolichotkeys` preferences (at most once every 2 seconds) to do what your own trackpad would do. Only
   the gesture settings are kept, in memory, and nothing is stored or sent.
-- **Local services**: LibreHardwareMonitor's web server (`127.0.0.1:8085`), a running Antigravity language server
+- **Local services**: LibreHardwareMonitor's web server (`127.0.0.1`, port 8085 by default), a running Antigravity language server
   (loopback, over HTTP or HTTPS), the Docker / Podman socket, OBS WebSocket and the Discord desktop app's local connection (a named pipe
   or socket on this computer) are local connections.
 
@@ -217,6 +231,8 @@ shows it.
 | App console widget | Nothing. On Windows the agent reads the process name of the focused window to pick the matching app profile; that name stays on the computer, and the phone only gets the profile's name and key labels (a key without a label shows its keys, such as ctrl+z). With the widget's **Send keys to the computer** option on (off by default), a tap sends the profile's id and the key's slot, and the agent presses the keys only if the app in front still matches that profile | Nothing |
 | News feeds widget | The RSS and Atom addresses you add in **Settings › General**, fetched by the agent at most every 15 minutes and only while a page shows the widget; the phone never contacts the feed sites. With the widget's **Open articles on the PC** option on (off by default), tapping a headline opens its article in the computer's browser. Turn the requests off by removing the feeds in **Settings › General › News feeds**, or the widget from your pages | The request to that address, with the feed's last `ETag` / `Last-Modified` so an unchanged feed is not sent again |
 | Home Assistant | Your Home Assistant server | The access token you enter |
+| Home Assistant dashboard widget | Your Home Assistant server (the address in Settings › General, or the widget's own): while the widget is on screen, the phone checks every minute (every 15 seconds while it does not answer) that the server answers, with a request for `/manifest.json`, and opens the dashboard, which then stays open on its page; remove the widget or turn its page off to stop both | The dashboard's own requests, as Home Assistant's pages make them. The phone signs in to Home Assistant itself, as a browser would, and keeps that session in the dashboard's own storage; the token from Settings › General never goes to the phone |
+| Web page in a Custom HTML widget | The address you enter in the widget: the phone loads it, like a browser, while a page shows the widget, and only once an address is entered. Clear the address or remove the widget to stop it | Whatever that page asks for, as a browser would, over plain http if the address is http; PhoneBox adds nothing. The page cannot keep third-party cookies (a sign-in kept in the page's own storage, as Home Assistant does, works) |
 | Wake-on-LAN | Your own network only: a UDP broadcast (port 9) to the machine's MAC address, sent only when you press a *wake a computer* key, or the phone's **Wake the PC** button while the paired computer is unreachable | The magic packet, which holds the MAC address you entered (or, for the button, the paired computer's own MAC addresses); nothing leaves your local network (a broadcast address you add must be one of this computer's own networks' or `255.255.255.255`). The paired computer's MAC addresses are kept on the phone next to its pairing details, and the button sends only on a network the computer is on (the phone's network must hold one of the computer's addresses) |
 | Image widget | The image address you enter | The request to that address |
 | Camera widget | The RTSP cameras you add in **Settings › General › Cameras**, pulled by ffmpeg on this computer only while an enabled page shows a Camera widget for them, and stopped a few seconds after it leaves the screen. The phone gets JPEG pictures (5 a second by default, 1 to 10 per camera) over USB or the paired Wi-Fi link and never contacts the camera. The addresses, with the user names and passwords in them, stay in `config.json` and never go to the phone, but while a camera runs its address is visible in this computer's process list (ffmpeg's command line). The pictures are not stored, and the log names the camera, never its address | The camera's own RTSP login and stream requests |

@@ -211,6 +211,20 @@ test('stack pause button, dots hold, heldDots reset, and vertical swipe over quo
   await expect(page.locator('.stack-item.active .w-clock')).toHaveCount(1);
 });
 
+for (const [timezoneId, zones, subtitles] of [
+  ['UTC', ['Asia/Kathmandu', 'Asia/Kolkata', 'UTC'], ['Tomorrow, +5.75h', 'Tomorrow, +5.5h', 'Today']],
+  ['Asia/Kathmandu', ['UTC'], ['Yesterday, −5.75h']],
+]) {
+  test(`world clocks show exact offsets from ${timezoneId}`, async ({ browser, baseURL }) => {
+    const ctx = await browser.newContext({ baseURL, timezoneId });
+    const page = await ctx.newPage();
+    await page.clock.setFixedTime(new Date('2026-01-15T20:00:00Z'));
+    await layout(page, [widget('worldclock', { zones })]);
+    await expect(page.locator('.wc-s')).toHaveText(subtitles);
+    await ctx.close();
+  });
+}
+
 for (const hour12 of [false, true]) {
   test(`clock times follow display.hour12 (${hour12})`, async ({ browser, baseURL }) => {
     const ctx = await browser.newContext({ baseURL, viewport: { width: 780, height: 360 }, timezoneId: 'UTC' });
@@ -1018,3 +1032,252 @@ for (const { options, os = 'macos', extra, click, gesture, scroll } of [
     await ctx.close();
   });
 }
+
+test('the Trackpad widget supports double-tap and drag when doubleTapDrag is enabled', async ({ browser, baseURL }) => {
+  const ctx = await browser.newContext({ baseURL, viewport: { width: 780, height: 360 } });
+  await ctx.addInitScript(() => {
+    window.__phoneboxKey = 'pb-key-test';
+    window.__tp = [];
+    window.__feel = [];
+    window.Android = {
+      battery: () => '{}', version: () => 'test', haptic() { window.__feel.push('tick'); }, buzz(key, p) { if (key === 'pb-key-test') window.__feel.push(p); },
+      setBrightness() {}, setVolumeKeys() {}, is24Hour: () => true,
+      transport: () => 'usb', pcs: () => '[]',
+      trackpad: (key, type) => { if (key === 'pb-key-test') window.__tp.push(type); },
+    };
+  });
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(String(e)));
+  await layout(page, [widget('trackpad', { control: true, scrollBar: 'none', doubleTapDrag: true, holdDuration: 250 })]);
+
+  const pad = page.locator('.deck-trackpad');
+  await expect(pad.locator('.deck-trackpad-hint')).toContainText('Double-tap to drag');
+  const sent = () => page.evaluate(() => window.__tp.splice(0));
+  const felt = () => page.evaluate(() => window.__feel.splice(0));
+  const fire = (steps) => page.evaluate(async (steps) => {
+    const el = document.querySelector('.deck-trackpad');
+    for (const [type, x, y] of steps) {
+      if (type === 'wait') { await new Promise((r) => setTimeout(r, x)); continue; }
+      el.dispatchEvent(new PointerEvent(type, { pointerId: 1, pointerType: 'touch', clientX: x, clientY: y, bubbles: true, cancelable: true }));
+    }
+  }, steps);
+
+  // Native touchstart/touchend default gestures (which trigger Android WebView long-press haptics) are prevented.
+  const touchPrevented = await page.evaluate(() => {
+    const el = document.querySelector('.deck-trackpad');
+    const ts = new Event('touchstart', { bubbles: true, cancelable: true });
+    const te = new Event('touchend', { bubbles: true, cancelable: true });
+    el.dispatchEvent(ts);
+    el.dispatchEvent(te);
+    return [ts.defaultPrevented, te.defaultPrevented];
+  });
+  expect(touchPrevented).toEqual([true, true]);
+
+  // Holding one finger longer than holdDuration does NOT start a drag or buzz when doubleTapDrag is enabled.
+  await fire([['pointerdown', 200, 180], ['wait', 320], ['pointermove', 240, 180], ['pointerup', 240, 180]]);
+  const singleHold = await sent();
+  expect(singleHold).not.toContain('mousedown');
+  expect(singleHold).not.toContain('mouseup');
+  expect(singleHold).toContain('move');
+  expect(await felt()).toEqual([]);
+
+  // Double-tap within interval (< 250ms) and drag sends mousedown -> move -> mouseup without a preceding click, and buzzes on double-tap.
+  await fire([
+    ['pointerdown', 200, 180], ['wait', 30], ['pointerup', 200, 180],
+    ['wait', 80],
+    ['pointerdown', 200, 180], ['pointermove', 260, 190], ['wait', 30], ['pointerup', 260, 190],
+  ]);
+  const dragEvents = await sent();
+  expect(dragEvents[0]).toBe('mousedown');
+  expect(dragEvents).toContain('move');
+  expect(dragEvents.at(-1)).toBe('mouseup');
+  expect(dragEvents).not.toContain('click');
+  expect(await felt()).toEqual(['0,30']);
+
+  // Waiting longer than interval (> 250ms) sends the single click and does NOT drag on the next touch.
+  await fire([['pointerdown', 200, 180], ['wait', 30], ['pointerup', 200, 180], ['wait', 320]]);
+  expect(await sent()).toEqual(['click']);
+  expect(await felt()).toEqual(['0,14']);
+  await fire([['pointerdown', 200, 180], ['pointermove', 240, 180], ['pointerup', 240, 180]]);
+  const lateMove = await sent();
+  expect(lateMove).not.toContain('mousedown');
+  expect(lateMove).toContain('move');
+  expect(await felt()).toEqual([]);
+
+  // Quick double-tap without moving still produces a double-click (mousedown + mouseup + click).
+  await fire([
+    ['pointerdown', 200, 180], ['wait', 30], ['pointerup', 200, 180],
+    ['wait', 80],
+    ['pointerdown', 200, 180], ['wait', 30], ['pointerup', 200, 180],
+  ]);
+  expect(await sent()).toEqual(['mousedown', 'mouseup', 'click']);
+  expect(await felt()).toEqual(['0,30', '0,14']);
+
+  // Default mode (doubleTapDrag: false) still buzzes on long-tap hold instead of double-tap.
+  await layout(page, [widget('trackpad', { control: true, scrollBar: 'none', doubleTapDrag: false, holdDuration: 200 })]);
+  await sent(); await felt();
+  await fire([['pointerdown', 200, 180], ['wait', 260], ['pointermove', 240, 180], ['pointerup', 240, 180]]);
+  expect(await sent()).toContain('mousedown');
+  expect(await felt()).toEqual(['0,30']);
+
+  expect(errors).toEqual([]);
+  await ctx.close();
+});
+
+test('the Trackpad widget does not drift the cursor during staggered 2-finger scrolling and coasts with inertia after a flick', async ({ browser, baseURL }) => {
+  const ctx = await browser.newContext({ baseURL, viewport: { width: 780, height: 360 } });
+  await ctx.addInitScript(() => {
+    window.__phoneboxKey = 'pb-key-test';
+    window.__tpEvents = [];
+    window.Android = {
+      battery: () => '{}', version: () => 'test', haptic() {}, buzz() {}, setBrightness() {}, setVolumeKeys() {}, is24Hour: () => true,
+      transport: () => 'usb', pcs: () => '[]',
+      trackpad: (key, type, dx, dy, delta) => {
+        if (key === 'pb-key-test') window.__tpEvents.push({ type, dx, dy, delta });
+      },
+    };
+  });
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(String(e)));
+  await layout(page, [widget('trackpad', { control: true, scrollBar: 'none' })]);
+
+  const play = (steps) => page.evaluate(async (steps) => {
+    const pad = document.querySelector('.deck-trackpad');
+    for (const [type, id, x, y] of steps) {
+      if (type === 'wait') { await new Promise((r) => setTimeout(r, id)); continue; }
+      pad.dispatchEvent(new PointerEvent(type, { pointerId: id, pointerType: 'touch', clientX: x, clientY: y, bubbles: true, cancelable: true }));
+    }
+  }, steps);
+  const events = () => page.evaluate(() => window.__tpEvents.splice(0));
+
+  // Staggered 2-finger landing (finger 1 moves slightly within 25ms before finger 2 lands),
+  // 2-finger scroll, then staggered lift (finger 1 lifts while finger 2 keeps moving for 40ms):
+  // zero cursor 'move' events should ever be sent.
+  await play([
+    ['pointerdown', 1, 220, 120],
+    ['wait', 15],
+    ['pointermove', 1, 220, 128],
+    ['wait', 10],
+    ['pointerdown', 2, 280, 120],
+    ['pointermove', 1, 220, 160], ['pointermove', 2, 280, 160], ['wait', 20],
+    ['pointermove', 1, 220, 200], ['pointermove', 2, 280, 200], ['wait', 20],
+    ['pointerup', 1, 220, 200],
+    ['wait', 20],
+    ['pointermove', 2, 280, 225],
+    ['wait', 20],
+    ['pointermove', 2, 280, 240],
+    ['pointerup', 2, 280, 240],
+  ]);
+  const duringAndAfter = await events();
+  expect(duringAndAfter.some((e) => e.type === 'scroll')).toBe(true);
+  expect(duringAndAfter.filter((e) => e.type === 'move')).toEqual([]);
+
+  // Fast 2-finger flick produces inertial scroll events after fingers lift, with decaying deltas.
+  await page.waitForTimeout(150);
+  await events();
+  await play([
+    ['pointerdown', 10, 220, 100], ['pointerdown', 11, 280, 100],
+    ['pointermove', 10, 220, 140], ['pointermove', 11, 280, 140], ['wait', 16],
+    ['pointermove', 10, 220, 190], ['pointermove', 11, 280, 190], ['wait', 16],
+    ['pointermove', 10, 220, 240], ['pointermove', 11, 280, 240],
+    ['pointerup', 10, 220, 240], ['pointerup', 11, 280, 240],
+  ]);
+  await events(); // drain active scroll events up to pointerup
+  await page.waitForTimeout(140);
+  const coastEvents = await events();
+  expect(coastEvents.length).toBeGreaterThan(2);
+  expect(coastEvents.every((e) => e.type === 'scroll')).toBe(true);
+  // Decaying: a later 140 ms coast less than the first. Compared as sums over a window, not event by event: a step is
+  // the distance of one frame, so on a busy runner a long frame after a short one sends a larger step while the speed
+  // still falls. The distance over a window does not depend on how the frames split it. The 300 ms between the windows
+  // are dropped: longer than the 200 ms frame gap the coast allows, so no frame begun in the first window lands in the
+  // second (with tau 230 ms the second then holds at most about 60% of the first).
+  await page.waitForTimeout(300);
+  await events();
+  await page.waitForTimeout(140);
+  const laterCoast = await events();
+  const distance = (list) => list.reduce((sum, e) => sum + Math.abs(e.delta), 0);
+  expect(distance(coastEvents)).toBeGreaterThan(distance(laterCoast));
+
+  // Touching down during inertial coasting cancels inertia immediately without moving the cursor.
+  await play([['pointerdown', 20, 220, 180], ['wait', 10], ['pointermove', 20, 223, 182], ['pointerup', 20, 223, 182]]);
+  const touchStop = await events();
+  expect(touchStop.filter((e) => e.type === 'move')).toEqual([]);
+  await page.waitForTimeout(100);
+  expect(await events()).toEqual([]);
+
+  // Disabling inertialScroll prevents momentum coasting after a fast 2-finger flick.
+  await layout(page, [widget('trackpad', { control: true, scrollBar: 'none', inertialScroll: false })]);
+  await events();
+  await play([
+    ['pointerdown', 60, 220, 100], ['pointerdown', 61, 280, 100],
+    ['pointermove', 60, 220, 150], ['pointermove', 61, 280, 150], ['wait', 16],
+    ['pointermove', 60, 220, 210], ['pointermove', 61, 280, 210], ['wait', 16],
+    ['pointermove', 60, 220, 260], ['pointermove', 61, 280, 260],
+    ['pointerup', 60, 220, 260], ['pointerup', 61, 280, 260],
+  ]);
+  expect((await events()).some((e) => e.type === 'scroll')).toBe(true);
+  await page.waitForTimeout(120);
+  expect(await events()).toEqual([]);
+  await layout(page, [widget('trackpad', { control: true, scrollBar: 'none' })]);
+  await events();
+
+  // Pausing fingers before lifting does not trigger inertial coasting.
+  await play([
+    ['pointerdown', 30, 220, 100], ['pointerdown', 31, 280, 100],
+    ['pointermove', 30, 220, 180], ['pointermove', 31, 280, 180], ['wait', 16],
+    ['pointermove', 30, 220, 230], ['pointermove', 31, 280, 230],
+    ['wait', 130],
+    ['pointerup', 30, 220, 230], ['pointerup', 31, 280, 230],
+  ]);
+  await events();
+  await page.waitForTimeout(100);
+  expect(await events()).toEqual([]);
+
+  // Normal 1-finger pointing (> 40ms) still moves the cursor cleanly, and a tiny tap jitter (<= 6px) only clicks.
+  await play([
+    ['pointerdown', 40, 200, 180],
+    ['wait', 60],
+    ['pointermove', 40, 225, 190],
+    ['wait', 20],
+    ['pointerup', 40, 225, 190],
+  ]);
+  expect((await events()).map((e) => e.type)).toContain('move');
+
+  await play([
+    ['pointerdown', 41, 200, 180],
+    ['pointermove', 41, 203, 182],
+    ['pointerup', 41, 203, 182],
+  ]);
+  expect((await events()).map((e) => e.type)).toEqual(['click']);
+
+  // A tap with <=6 px jitter that crosses the 40 ms landing grace window still only clicks and never nudges the cursor.
+  await play([
+    ['pointerdown', 42, 200, 180],
+    ['wait', 15],
+    ['pointermove', 42, 203, 182],
+    ['wait', 50],
+    ['pointermove', 42, 204, 182],
+    ['wait', 30],
+    ['pointerup', 42, 204, 182],
+  ]);
+  expect((await events()).map((e) => e.type)).toEqual(['click']);
+
+  // Cancelling one pointer during a 2-finger scroll suppresses inertia even when the remaining finger lifts normally within 90 ms.
+  await play([
+    ['pointerdown', 50, 220, 100], ['pointerdown', 51, 280, 100],
+    ['pointermove', 50, 220, 150], ['pointermove', 51, 280, 150], ['wait', 16],
+    ['pointermove', 50, 220, 210], ['pointermove', 51, 280, 210],
+    ['pointercancel', 50, 220, 210],
+    ['wait', 16],
+    ['pointerup', 51, 280, 210],
+  ]);
+  await events();
+  await page.waitForTimeout(100);
+  expect(await events()).toEqual([]);
+
+  expect(errors).toEqual([]);
+  await ctx.close();
+});

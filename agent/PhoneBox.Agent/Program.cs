@@ -43,7 +43,11 @@ AppPaths.RestrictConfig(configPath);
 var configStore = new ConfigStore(configPath);
 configStore.PersistGenerated(); // keep the Wi-Fi token stable across restarts
 var lanCfg = configStore.Get().Lan;
-var lanCert = lanCfg.Enabled && lanCfg.Port != Port ? Lan.Certificate(configDir) : null;
+// a port Windows reserves or another program holds would stop the whole agent when it starts listening: Wi-Fi stays off
+// instead, and Settings says why (/api/lan "portProblem")
+var lanPortProblem = lanCfg.Enabled && lanCfg.Port != Port ? Lan.PortProblem(lanCfg.Port) : null;
+var lanCert = lanCfg.Enabled && lanCfg.Port != Port && lanPortProblem is null ? Lan.Certificate(configDir) : null;
+var activeLanPort = lanCert is not null ? lanCfg.Port : (int?)null;
 // USB uses the same certificate as Wi-Fi; the agent hands its fingerprint to the app over adb (see UsbLink.cs)
 var usbCert = lanCert ?? Lan.Certificate(configDir);
 var usb = new UsbLink(UsbLink.FreeLoopbackPort(), Lan.Fingerprint(usbCert));
@@ -82,8 +86,7 @@ builder.Services.AddSingleton<PairingCodes>();
 // panel's TLS to the Wi-Fi listener above (see IosUsbBridge). It starts on its own and is quiet without an iPhone.
 builder.Services.AddSingleton(sp => new IosUsbBridge(
     sp.GetRequiredService<ConfigStore>(),
-    sp.GetRequiredService<AgentEndpoint>(),
-    lanCfg,
+    activeLanPort,
     sp.GetRequiredService<ILogger<IosUsbBridge>>()));
 builder.Services.AddHostedService(sp => sp.GetRequiredService<IosUsbBridge>());
 builder.Services.AddSingleton<SpotifyControl>();
@@ -272,7 +275,7 @@ app.MapGet("/api/latency", () => Results.Json(timings.Summary()));
 
 // Security: who may reach what, by the port a request came in on (local, the phone's USB tunnel, the optional Wi-Fi
 // port). See RequestGate.
-var gate = new RequestGate(Port, SameOrigins, usb, lanCert is not null ? lanCfg.Port : null, configStore,
+var gate = new RequestGate(Port, SameOrigins, usb, activeLanPort, configStore,
     ctx => ctx.Request.Method == "GET" && ctx.Request.Path == "/api/controls/spotify/callback"
         && app.Services.GetRequiredService<SpotifyControl>().HasPendingState(ctx.Request.Query["state"]),
     app.Logger);
@@ -343,7 +346,11 @@ app.MapGet("/api/lan", (ConfigStore cfg) => Results.Json(new
     configured = cfg.Get().Lan.Enabled,
     active = lanCert is not null,
     port = lanCfg.Port,
-    restartNeeded = cfg.Get().Lan.Enabled != (lanCert is not null) || (lanCert is not null && cfg.Get().Lan.Port != lanCfg.Port),
+    // with a port that could not be opened, only a new port (or turning Wi-Fi on again later) needs a restart
+    restartNeeded = lanPortProblem is not null
+        ? cfg.Get().Lan.Enabled && cfg.Get().Lan.Port != lanCfg.Port
+        : cfg.Get().Lan.Enabled != (lanCert is not null) || (lanCert is not null && cfg.Get().Lan.Port != lanCfg.Port),
+    portProblem = lanPortProblem,
     hosts = Lan.Addresses(),
     fingerprint = lanCert is null ? null : Lan.Fingerprint(lanCert),
 }));
@@ -578,6 +585,7 @@ app.MapGet("/api/catalog", () => Results.Text($"{{\"cols\":{Catalog.Cols},\"rows
 // DELETE /api/push/{key}     removes a value; GET /api/push lists them.
 // POST /api/notify           {"title","text","level":"info|ok|warn|error","vibrate":true,"page":"<page id>","seconds":5} or plain text
 // POST /api/goto/{page}      switches the phone to a page (id, or 1-based number)
+// POST /api/goto/next|prev   switches the phone to the next or previous page; the phone resolves it (#616)
 // POST /api/refresh          refreshes quotas/GitHub now and makes the phone reload its settings and data; ?reload=1 reloads the whole panel
 app.MapGet("/api/push", (PushStore push) => Results.Json(new { version = push.Version, items = push.Snapshot() }));
 app.MapGet("/api/push/{key}", (string key, PushStore push) => push.Get(key) is { } item ? Results.Json(item) : Results.NotFound());
@@ -604,6 +612,11 @@ app.MapPost("/api/notify", async (HttpRequest req, PushStore push) =>
 // ?countdown=0 switches at once; otherwise the phone counts down like for a rule.
 app.MapPost("/api/goto/{page}", (string page, int? countdown, PushStore push) =>
     Results.Json(push.Emit("goto", JsonSerializer.SerializeToElement(new { page, countdown = countdown is { } c ? Math.Clamp(c, 0, 30) : (int?)null }))));
+
+// "next" and "prev" are relative: only the phone knows which page it shows, and it clamps at the edges (#616).
+// The payload carries a "step" field, not a "page": a page id called "next" must keep meaning that page.
+app.MapPost("/api/goto/next", (PushStore push) => Results.Json(push.Emit("goto", JsonSerializer.SerializeToElement(new { step = "next" }))));
+app.MapPost("/api/goto/prev", (PushStore push) => Results.Json(push.Emit("goto", JsonSerializer.SerializeToElement(new { step = "prev" }))));
 
 app.MapPost("/api/refresh", (bool? reload, PushStore push) =>
 {
@@ -693,6 +706,8 @@ app.MapGet("/api/network/adapters", (ConfigStore cfg) => Results.Json(SystemMoni
 
 // Settings › widget › Home Assistant entities: the picker's list (local only, not on the Wi-Fi allow-list)
 app.MapGet("/api/ha/entities", async (HomeAssistant ha) => Results.Json(await ha.ListEntitiesAsync()));
+// Settings › widget › Home Assistant dashboard: the dashboards and views to pick from (local only, like the entities)
+app.MapGet("/api/ha/dashboards", async (HomeAssistant ha) => Results.Json(await ha.ListDashboardsAsync()));
 // Settings › General › Home Assistant › Test (local only)
 app.MapPost("/api/ha/test", async (HomeAssistantConfig body) =>
     Results.Json(new { result = await HomeAssistant.TestAsync(body.Url ?? "", body.Token ?? "") }));
@@ -967,6 +982,17 @@ app.MapPost(ClaudeHook.Endpoint, async (HttpRequest req, ConfigStore cfg, Approv
     var output = await ClaudeHook.HandleAsync(input, cfg, approvals, sessions, req.HttpContext.RequestAborted);
     return output is null ? Results.Text("") : Results.Json(output);
 });
+// Claude Code went on without the phone (answered in its own window): withdraw that card (local only)
+app.MapPost(ClaudeHook.ContinuedEndpoint, async (HttpRequest req, ApprovalStore approvals) =>
+{
+    try
+    {
+        using var doc = await JsonDocument.ParseAsync(req.Body, cancellationToken: req.HttpContext.RequestAborted);
+        ClaudeHook.Continued(doc.RootElement, approvals);
+    }
+    catch (JsonException) { }
+    return Results.Text("");
+});
 app.MapGet("/api/claude/hook", (ConfigStore cfg) =>
 {
     // full paths are fine here: this endpoint answers the settings page on this computer only
@@ -1204,8 +1230,9 @@ app.MapPost("/api/procs/kill", (string? name, int? pid, ProcessMonitor procs, Co
     return r.Killed > 0 ? Results.Json(r) : Results.Json(r, statusCode: 409);
 });
 
-app.MapPost("/api/run/{id}", (string id, bool? hold, ConfigStore cfg, PushStore push, AudioControl audio, ILogger<Program> log) =>
-    RunShortcutForPhone(cfg.Get(), id, log, push, audio, hold == true));
+// ?value=37: a number for a key that takes one (its settings give a range); see ShortcutValues
+app.MapPost("/api/run/{id}", (string id, bool? hold, string? value, ConfigStore cfg, PushStore push, AudioControl audio, ILogger<Program> log) =>
+    RunShortcutForPhone(cfg.Get(), id, log, push, audio, hold == true, value));
 
 // Real icon for a shortcut: an image the user uploaded (settings page) takes priority; otherwise its program's own
 // icon, when its command is an actual file on disk. 404 when neither exists (shell addresses, protocol handlers,
@@ -1242,6 +1269,12 @@ app.MapDelete("/api/settings/shortcut-icon", (string id, HttpRequest req, Config
 app.Lifetime.ApplicationStarted.Register(() =>
     app.Logger.LogInformation("PhoneBox agent {Version} ready on http://127.0.0.1:{Port}, phone USB port {UsbPort} (config: {Path})",
         AppPaths.Version, Port, usb.Port, configPath));
+if (lanPortProblem is not null)
+    app.Lifetime.ApplicationStarted.Register(() => app.Logger.LogWarning(
+        "Wi-Fi is off: port {LanPort} could not be opened ({Problem}). Choose another port in Settings › Wi-Fi{Hint}",
+        lanCfg.Port, lanPortProblem,
+        OperatingSystem.IsWindows() && lanPortProblem == "reserved"
+            ? "; `netsh interface ipv4 show excludedportrange protocol=tcp` lists the ports Windows reserves" : ""));
 
 // macOS, running as PhoneBox.app: the main thread belongs to the menu bar icon and the host runs beside it (MenuBarHost)
 if (!MenuBarHost.TryRun(app, args, endpoint, configDir)) app.Run();
@@ -1388,9 +1421,22 @@ public partial class Program
     /// <summary>
     /// POST /api/run/{id}. Why a shortcut failed stays in the agent log: an exception text can carry the configured
     /// command, its arguments, a key sequence or a working folder (Process.Start names the program and the folder).
+    /// A refused value answers 400 with the agent's own reason (it names no configured text), and too many values for
+    /// one key in a second answer 429.
     /// </summary>
-    internal static IResult RunShortcutForPhone(AgentConfig cfg, string id, ILogger log, PushStore push, AudioControl audio, bool hold = false) =>
-        Shortcuts.Run(cfg, id, log, push, audio, hold) is { } error ? Results.Problem(HintOrGeneric(error)) : Results.Ok();
+    internal static IResult RunShortcutForPhone(AgentConfig cfg, string id, ILogger log, PushStore push, AudioControl audio, bool hold = false,
+        string? value = null, ValueRateGate? gate = null)
+    {
+        CheckedValue? number = null;
+        if (value is not null && cfg.Shortcuts.FirstOrDefault(s => s.Id == id) is { } sc)
+        {
+            if (hold) return Results.BadRequest(new { error = "A long press takes no value." });
+            if (ShortcutValues.Check(sc, value, out number) is { } refusal) return Results.BadRequest(new { error = refusal });
+            if (!(gate ?? ValueRateGate.Shared).TryTake(id))
+                return Results.Json(new { error = $"At most {ValueRateGate.PerSecond} values a second for one shortcut." }, statusCode: StatusCodes.Status429TooManyRequests);
+        }
+        return Shortcuts.Run(cfg, id, log, push, audio, hold, number) is { } error ? Results.Problem(HintOrGeneric(error)) : Results.Ok();
+    }
 
     /// <summary>
     /// What the phone may see of a failed shortcut: an error can carry configured command text, so only the agent's own

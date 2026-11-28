@@ -2,6 +2,126 @@
 
 ## Unreleased
 
+## 0.9.32 — 2026-11-27
+
+- Pi agent sessions in the AI sessions widget: model, thinking level, last tool, token counters, the current context
+  size and the context window (when Pi's cached model store knows it), and whether a turn is running: a failed reply
+  finishes at once, its automatic retry puts the row back to working, and a turn that has written nothing for half an
+  hour settles as idle instead of hanging on. Off by default
+  (**Settings › General › Pi sessions**), and session titles reach the phone only with their own switch on. The agent
+  reads the local session files for their metadata only; prompts, replies and tool arguments are never kept or sent
+  (#675, [0xTankBuilds](https://github.com/0xTankBuilds)).
+- **Romanian** (Română) joins the interface languages: the panel, the settings page, the widget and template catalog,
+  the Windows tray, the Android pairing and phone-bridge dialogs, and a Romanian README. Pick it in Settings › General ›
+  Language, or it follows a phone set to Romanian (#671, [GabrielUlici](https://github.com/GabrielUlici)).
+- Stocks: A-share names such as 上证指数 show in full instead of two characters and an ellipsis; the name column fits
+  the longest name in the list, and exchange and crypto rows keep their layout (#674,
+  [elong365](https://github.com/elong365)).
+- Stocks: US and Hong Kong stocks show their English names (`Amazon.Com, Inc.`, `TENCENT`) when the panel language
+  is not Chinese and the quote feed has one; a Chinese panel keeps the Chinese names (#678, #679,
+  [Seyamalam](https://github.com/Seyamalam)).
+- Steam library: a cover cache folder (`appcache/librarycache`) that is itself a symbolic link or junction is refused,
+  like the folders below it, so covers are never served from outside Steam's cache (#684,
+  [Seyamalam](https://github.com/Seyamalam)).
+- Custom HTML: **Web page address** shows a web page instead of your own HTML, such as a Home Assistant dashboard,
+  Grafana or a camera on the home network (Android 7 or later). Plain http addresses work too (the panel is now served
+  over http inside the app, so the page and its pictures are not blocked as mixed content). The page runs in its own
+  origin and keeps its sign-in, cannot reach the panel or navigate it away, and is not clipped to the card's rounded
+  corners, because Android WebView then drops the rounded corners the page draws itself. Inside the http panel an https
+  page is not a secure context, so the few pages that need `crypto.subtle` or a service worker do not work there (#619,
+  [dancho12](https://github.com/dancho12)).
+- Trackpad: a two-finger scroll no longer nudges the cursor when the fingers land or lift a moment apart, and a tap
+  no longer moves it by a few pixels. **Inertial scrolling** (on by default, in the widget's Scrolling settings) lets a
+  two-finger flick coast on and slow down (#676, [Prajjwal2404](https://github.com/Prajjwal2404)).
+- Night screen: touching or dragging keeps it from turning on under your finger. Every touch restarts the 30-second
+  dark-room countdown and wake hold, so a scheduled night, a dark room or a rule's night action waits until 30 seconds
+  after you let go; the Stay and Go now buttons of a page switch do not count (#670,
+  [Prajjwal2404](https://github.com/Prajjwal2404)).
+- **Home Assistant dashboard**: a Home Assistant dashboard as it is, with its own cards (Android 7 or later). The phone
+  opens it from the server in Settings › General (or an address of its own) and signs in to Home Assistant itself, once,
+  as a Home Assistant user; the token stays on the computer and only lists the dashboards and views to pick from in the
+  widget's settings, with what Home Assistant needs. The widget hides Home Assistant's header and sidebar with
+  kiosk-mode. While the server does not answer, the widget says so and tries again. See
+  [docs/HOME-ASSISTANT.md](docs/HOME-ASSISTANT.md) (#620, [dancho12](https://github.com/dancho12)).
+- Android: the notice for a WebView too old to run the panel names the version in use, such as `(version 37)`. On
+  Android 5 and 6 a phone maker's own WebView can stay in use although Google's is installed from Google Play, and the
+  version shows which one the panel got (#689).
+- macOS: when the sound goes to an output macOS cannot control in software (a monitor or soundbar over HDMI), the
+  agent reads its volume every 10 seconds instead of every second. Each reading starts `osascript`, and at one a
+  second WindowServer ran out of resources after a few days and logged the user out (#693,
+  [AlphaRishi1229](https://github.com/AlphaRishi1229)).
+- macOS: an output whose volume `osascript` can never read (HDMI) is tried less and less often, up to every 5 minutes,
+  and read again at once when another output is chosen (#695, #697, [AlphaRishi1229](https://github.com/AlphaRishi1229)).
+- macOS: Now playing asks Spotify or Music through `osascript` only while one of them runs, checked in-process, so an
+  idle Mac no longer starts that helper every few seconds (#695, #699, [AlphaRishi1229](https://github.com/AlphaRishi1229)).
+- Custom HTML: a page can send a number with a run, `phonebox.run('seek', 37)`, and a script can call
+  `POST /api/run/seek?value=37`, so a seek bar or a slider needs one shortcut instead of one per position. A shortcut
+  takes a number only when its settings give it a range (*Takes a number from a Custom HTML page or a script*); the
+  agent checks the number and writes it itself. A program starts without the shell with the number as its own argument
+  (in place of `{value}`, or at the end), an address takes it in place of `{value}` in the address, and at most 4
+  numbers a second reach one shortcut (#677, #687, [mayankbohradev](https://github.com/mayankbohradev)).
+- Windows: the live Codex quota finds the Codex desktop app's CLI even when a `codex.cmd` of your own (a wrapper that
+  forwards to it) is on `PATH`. Only npm's `codex.cmd` is used now; another one used to stop the search with "Could not
+  locate the npm Codex binary" (#709, [harafuhub](https://github.com/harafuhub)).
+
+## 0.9.31 — 2026-11-27
+
+- Pages: a dimmed **photo background** per page, from the Photo frame's source (a folder or an Immich album). A new
+  picture fades in every minute, only on the page being shown; the dim level is set in the page editor, and the folder
+  path and the Immich key never reach the phone (#288, #611, [Nero-Dark](https://github.com/Nero-Dark)).
+- Now playing and Synced lyrics: the time follows the player's playback speed (0.5x, 1.5x, 2x…) instead of drifting
+  between updates; Windows and macOS report the speed, and Linux keeps 1x (#617, #621,
+  [brixtonpham](https://github.com/brixtonpham)).
+- Shortcuts: an on / off key's **State from a pushed value** can be `key=value`, such as `layout=RU`, to be on while
+  that key holds that value, so one pushed value can light one of several keys; macro conditions take the same form,
+  `if:push:layout=RU` (#622, #623).
+- Wi-Fi: a port the agent cannot open (one Windows reserves, or one another program holds) no longer stops the whole
+  agent. Wi-Fi stays off, and Settings › Wi-Fi and `agent.log` say why (#614, #624).
+- iPhone over USB: with Wi-Fi off in Settings, or its port not opened at startup, the USB bridge no longer connects
+  the iPhone to the Wi-Fi port (#665, [trungduc22](https://github.com/trungduc22)).
+- Control Deck on Linux and macOS: the application mixer, microphone, balance, push-to-talk and device switching say
+  they are only on Windows for now, instead of showing an empty list (#613, #625).
+- A **Focus history** widget: the Pomodoro's finished focus minutes for each of the last seven days as a small line
+  chart, kept on the phone; tap a day (or pick it with the keyboard) to see its minutes (#350, #634,
+  [abdulah-x](https://github.com/abdulah-x)).
+- Control Deck: after **Emergency mute** or **Mics off, camera off**, an **Unmute microphones** button turns back on
+  the microphones that were on before, and only those; a microphone kept muted stays muted (#645).
+- Page swipes: the wrap from the last page to the first (and back) also works on WebViews that end a swipe at either
+  end with a cancel instead of a release, and the pager no longer stretches or glows at its ends (#651).
+- Older Android WebViews (Chromium 80 to 84): the panel starts again. Since 0.9.30 one line of the Discord widget
+  used syntax those versions can't read, so the panel stopped with "Unexpected token '='"; a new test checks the panel for
+  that syntax and a few other newer forms (#654).
+- Trackpad: a **Double-tap to drag** option, off by default: tap, then touch again and move to hold the left button
+  and drag, instead of holding a finger still; the long-press vibration of the WebView itself is gone from the panel
+  (#647, [Prajjwal2404](https://github.com/Prajjwal2404)).
+- Quotas: a card with two or three rings (Antigravity has three) keeps them the same size and on one line, and long
+  labels wrap inside their own column instead of running into the next (#650, [avery-404](https://github.com/avery-404)).
+- AI sessions: Antigravity sessions show their token counts again with current agy (1.5.x), which keeps the whole
+  conversation in `transcript.jsonl` and also writes it in chunks from the first turn; only a transcript that starts
+  later than its first chunk is still treated as incomplete (#658, reported by [ahmdngi](https://github.com/ahmdngi)).
+- Now playing (Android): the **music playing on the phone itself** can show in the Now playing widget, with play / pause, next,
+  previous and seeking, and a computer | phone switch when both play. Off by default: turn it on in the app's Phone
+  bridge screen; the phone's song never leaves the phone and never reaches Custom HTML widgets (#629,
+  [Vasilispapg](https://github.com/Vasilispapg)). A cover the phone cannot turn into a picture shows no cover instead
+  of a broken one (#664, reported by [trungduc22](https://github.com/trungduc22)).
+- Webhooks: `POST /api/goto/next` and `POST /api/goto/prev` turn the phone to the next or previous page, stopping at
+  the first and last (#616, #646, [Nero-Dark](https://github.com/Nero-Dark)).
+- Rules: two new conditions, **the CPU temperature** at or above a limit for 15 s (85 °C by default) and **the phone's
+  battery temperature** at or above a limit (40 °C by default, Android app only) (#641,
+  [YgorCollpy](https://github.com/YgorCollpy)).
+- Approvals: when a Claude Code permission prompt is answered on the computer, its card on the phone goes away once
+  the tool has run (or the turn ends). This needs three more Claude Code hooks: after updating, Settings shows **Install hook** again; press it once (#639,
+  [YgorCollpy](https://github.com/YgorCollpy)).
+- World clocks: the difference from the phone's time zone is exact, so Kathmandu shows `+5.75h` instead of `+5.8h`
+  one way and `−5.7h` the other (#630, [KPuneethHarshaNaik](https://github.com/KPuneethHarshaNaik)).
+- Windows: LibreHardwareMonitor's port can be set below the preview in Settings › Pages (8085 by default), for a PC
+  where another service already uses 8085 (#628, [DaliBerr](https://github.com/DaliBerr)).
+- README: the PhoneBox Keyboard Add-on joins the Community add-ons list: global Windows shortcuts for pages (#616,
+  #631, [Ultraalmir](https://github.com/Ultraalmir)).
+- README: the Games Tab add-on's row lists its Steam store lookup (#612, [lucasaz](https://github.com/lucasaz)).
+- Development: an `.editorconfig` with the style the code already follows, and the agent builds without warnings on
+  Windows (#615, [elong365](https://github.com/elong365)).
+
 ## 0.9.30 — 2026-11-25
 
 - Windows 11 on ARM: native ARM64 agent ZIP and architecture-aware PowerShell setup (#602).

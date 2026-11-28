@@ -533,11 +533,17 @@ nav a.on::before { color: var(--accent); }
             </div>
             <div class="canvas-wrap"><div class="phone"><div class="canvas" id="canvas"></div><div class="preview" id="previewBox" hidden></div></div></div>
           </div>
-          <p id="lhmHelp" class="hint" hidden>
-            <a href="https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/releases" target="_blank" rel="noopener">LibreHardwareMonitor</a>
-            <strong id="lhmStatus" role="status"></strong>
-            <span data-i18n="s.lhm.setup">For CPU temperature, CPU power and additional GPU readings on Windows, enable Options › Remote Web Server › Run on port 8085.</span>
-          </p>
+          <div id="lhmHelp" hidden>
+            <p class="hint">
+              <a href="https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/releases" target="_blank" rel="noopener">LibreHardwareMonitor</a>
+              <strong id="lhmStatus" role="status"></strong>
+              <span id="lhmSetup"></span>
+            </p>
+            <div class="field" style="max-width:160px">
+              <label for="lhmPort" data-i18n="s.lhm.port">Port</label>
+              <input id="lhmPort" type="number" min="1" max="65535" required data-bind="libreHardwareMonitorPort">
+            </div>
+          </div>
           <div id="peRest"></div>
         </div>
       </div>
@@ -875,6 +881,13 @@ nav a.on::before { color: var(--accent); }
       </div>
 
       <div class="card">
+        <h3 data-i18n="s.pi.title">Pi sessions</h3>
+        <p class="hint" style="margin:0 0 12px" data-i18n="s.pi.hint">Show recent Pi agent sessions on the AI sessions widget (off by default). Only session metadata and token counters are kept; prompts, replies and tool arguments are never shown, stored or sent.</p>
+        <div class="row" style="margin-bottom:8px"><label class="switch"><input type="checkbox" data-bind="pi.sessions" aria-labelledby="piSessionsLabel"><span></span></label> <span id="piSessionsLabel" data-i18n="s.pi.sessions">Show Pi sessions</span></div>
+        <label class="check"><input type="checkbox" data-bind="pi.shareSessionTitles"> <span data-i18n="s.pi.shareSessionTitles">Show Pi session titles on the phone (Pi writes a title for each session)</span></label>
+      </div>
+
+      <div class="card">
         <h3 data-i18n="s.antigravity.title">Antigravity sessions</h3>
         <p class="hint" style="margin:0 0 12px" data-i18n="s.antigravity.hint">Show recent Antigravity chats on the AI sessions widget (off by default). Only step metadata and token counters are kept; prompts, replies and tool arguments are never shown, stored or sent.</p>
         <div class="row" style="margin-bottom:8px"><label class="switch"><input type="checkbox" data-bind="antigravity.sessions" aria-labelledby="antigravitySessionsLabel"><span></span></label> <span id="antigravitySessionsLabel" data-i18n="s.antigravity.sessions">Show Antigravity sessions</span></div>
@@ -1057,6 +1070,7 @@ nav a.on::before { color: var(--accent); }
 <script src="../panel/locale-uk.js"></script>
 <script src="../panel/locale-hi.js"></script>
 <script src="../panel/locale-cs.js"></script>
+<script src="../panel/locale-ro.js"></script>
 <script src="../panel/locale-ar.js"></script>
 <script src="../panel/locale-zh-Hant.js"></script>
 <script src="../panel/locale-zz-night.js"></script>
@@ -1397,6 +1411,12 @@ function optionShown(w, d, o) {
   const v = driver ? optVal(w, driver) : undefined;
   return v !== o.showWhen.not;
 }
+function optionLabel(w, d, o) {
+  if (!o.labelWhen) return o.label;
+  const driver = d?.options?.find((x) => x.key === o.labelWhen.key);
+  const v = driver ? optVal(w, driver) : undefined;
+  return v === o.labelWhen.is ? o.labelWhen.label : o.label;
+}
 /** The catalog's defaults for a widget type, written out so the panel and the agent see what the inspector shows. */
 function defaultOptions(type) {
   const options = {};
@@ -1544,6 +1564,11 @@ function renderPageEditor() {
   if (!p) { $('peHead').replaceChildren(h('p', { class: 'lead' }, t('s.js.noPages'))); $('peRest').replaceChildren(); return; }
   p.widgets ??= [];
   const move = (d) => { const j = selPage + d; [cfg.pages[selPage], cfg.pages[j]] = [cfg.pages[j], cfg.pages[selPage]]; selPage = j; renderPages(); changed(); };
+  const pb = p.photoBg;
+  const pbEnabled = !!(pb && pb.enabled);
+  const pbDim = pb?.dim ?? 45;
+  const pbOutput = h('output', { style: { fontVariantNumeric: 'tabular-nums' } }, pbDim + '%');
+  const pbRange = h('input', { type: 'range', min: 0, max: 90, step: 5, value: pbDim, 'aria-label': t('s.js.photoBgDim'), style: { flex: '1', minWidth: '120px' }, oninput: (e) => { p.photoBg.dim = Number(e.target.value); pbOutput.textContent = e.target.value + '%'; changed(); } });
   $('peHead').replaceChildren(
     h('div', { class: 'card' },
       h('div', { class: 'row', style: { gap: '10px' } },
@@ -1572,7 +1597,14 @@ function renderPageEditor() {
         h('button', { class: 'btn sm danger', disabled: cfg.pages.length === 1, onclick: () => {
           if (!confirm(t('s.js.deletePageConfirm', { title: p.title }))) return;
           cfg.pages.splice(selPage, 1); selWidget = -1; renderPages(); changed();
-        } }, t('s.js.deletePage')))));
+        } }, t('s.js.deletePage'))),
+      h('div', { class: 'row', style: { gap: '10px', alignItems: 'center', marginTop: '10px' } },
+        h('label', { class: 'check', title: t('s.js.photoBgHint') }, h('label', { class: 'switch' },
+          h('input', { type: 'checkbox', checked: pbEnabled, 'aria-label': t('s.js.photoBg'), onchange: (e) => {
+            p.photoBg = { enabled: e.target.checked, dim: pb?.dim ?? 45 };
+            changed(); renderPageEditor();
+          } }), h('span')), t('s.js.photoBg')),
+        ...(pbEnabled ? [h('span', { class: 'spacer' }), h('label', {}, t('s.js.photoBgDim')), pbRange, pbOutput] : []))));
   $('peHead').append(appearanceEditor(p, () => [cfg.display?.appearance], t('s.js.pageAppearance')));
   $('peRest').replaceChildren(
     h('p', { class: 'hint layout-hint', style: { margin: '6px 0 14px' } }, t('s.js.layoutHint')),
@@ -1580,7 +1612,7 @@ function renderPageEditor() {
       h('div', { class: 'card', id: 'inspector' }),
       h('div', { class: 'card' }, h('div', { class: 'row', style: { justifyContent: 'space-between', marginBottom: '8px' } }, h('h3', { style: { margin: 0 } }, t('s.js.addWidget')),
         h('input', { type: 'search', id: 'palSearch', placeholder: t('s.js.searchWidgets', { n: catalog.widgets.length }), value: palQuery, style: { width: '210px' },
-          oninput: (e) => { palQuery = e.target.value; renderPalette(); } })), h('div', { class: 'palette', id: 'palette' }))));
+          oninput: (e) => { palQuery = e.target.value; renderPalette(); } })), h('div', { class: 'palette', id: 'palette' }))))
   renderCanvas();
   renderPalette();
   renderInspector();
@@ -2039,15 +2071,18 @@ function optionField(w, o, onValChange) {
     if (onValChange) { w.options = w.options || {}; w.options[key] = val; onValChange(key, val); }
     else setWOpt(w, key, val);
   };
-  const field = (...kids) => h('div', { class: 'field' }, h('label', {}, o.label), ...kids);
+  const d = widgetDef(w.type);
+  const label = optionLabel(w, d, o);
+  const field = (...kids) => h('div', { class: 'field' }, h('label', {}, label), ...kids);
   switch (o.type) {
     case 'bool':
       {
         // A Home Assistant widget without the key switches nothing (the agent and the phone read it as off), so show it unchecked;
         // its rows that follow this box are drawn again when it changes.
         const haFlag = w.type === 'ha' && o.key === 'control';
+        const drives = haFlag || d?.options?.some((x) => x.showWhen?.key === o.key || x.labelWhen?.key === o.key);
         return h('label', { class: 'check', style: { marginBottom: '10px' } }, h('input', { type: 'checkbox', checked: haFlag ? w.options?.control === true : v !== false,
-          onchange: (e) => { set(o.key, e.target.checked); if (haFlag) renderInspector(); } }), o.label);
+          onchange: (e) => { set(o.key, e.target.checked); if (drives) renderInspector(); } }), label);
       }
     case 'select': {
       // the options that depend on this one are drawn again when it changes
@@ -2164,6 +2199,76 @@ function optionField(w, o, onValChange) {
       } }), rich(`${p.icon || ''} ${p.title || p.id}`.trim())))));
     }
     case 'ha-items': return haItemsEditor(w, o, set);
+    case 'ha-dashboard': {
+      // The dashboards and views Home Assistant lists, to pick from; "Another path…" takes any "dashboard/view". Under
+      // it: what the phone will open (the widget's own address, or the one the agent sends), and how to set it all up.
+      const OTHER = '\u0001other';
+      let value = String(v ?? '').trim(), views = [], answer = null, loaded = false;
+      const custom = h('input', { type: 'text', value, placeholder: 'dashboard/view', spellcheck: 'false', oninput: (e) => { value = e.target.value.trim(); set(o.key, value); opensLine(); } });
+      custom.hidden = true;
+      const select = h('select', { style: { flex: '1', minWidth: '0' }, onchange: (e) => {
+        if (e.target.value === OTHER) { custom.hidden = false; custom.focus(); return; }
+        custom.hidden = true; value = e.target.value; custom.value = value; set(o.key, value); opensLine();
+      } });
+      const status = h('div', { class: 'hint' });
+      const opens = h('div', { class: 'hint' });
+      // as the phone does: the widget's own address, or the one from Settings and then the addresses the computer found
+      // for a .local name (the first that answers on the phone is used)
+      const opensLine = () => {
+        const own = String(w.options?.address || '').trim();
+        const bases = (own ? [own] : [answer?.phoneUrl, ...(answer?.alternatives || [])]).filter(Boolean).map((b) => b.replace(/\/+$/, ''));
+        const page = '/' + (value.replace(/^\/+|\/+$/g, '') || 'lovelace') + (w.options?.kiosk !== false ? '?kiosk' : '');
+        opens.replaceChildren(...(bases.length ? [t('s.hadash.opens') + ': ', ...bases.flatMap((b, i) => [i ? ' · ' : '', h('code', {}, b + page)])] : []));
+      };
+      // Until Home Assistant answers, only the saved path shows (not "Another path…" with its field, which would flicker
+      // away once the list arrives).
+      const fill = () => {
+        if (!loaded) {
+          select.replaceChildren(h('option', { value }, value || t('s.hadash.pick')));
+          custom.hidden = true;
+          opensLine();
+          return;
+        }
+        const known = views.some((x) => x.path === value);
+        const pick = h('option', { value: '' }, t('s.hadash.pick'));
+        pick.disabled = true;
+        const other = h('option', { value: OTHER }, value && !known ? `${t('s.hadash.other')} ${value}` : t('s.hadash.other'));
+        select.replaceChildren(pick, ...views.map((x) => h('option', { value: x.path }, `${x.name} (${x.path})`)), other);
+        select.value = !value ? '' : known ? value : OTHER;
+        custom.hidden = !value || known;
+        opensLine();
+      };
+      const load = () => fetch('/api/ha/dashboards').then((r) => {
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        return r.json();
+      }).then((d) => {
+        answer = d; views = d.views || []; loaded = true;
+        status.textContent = d.configured === false ? t('s.hadash.noServer') : d.error || '';
+        fill();
+      }).catch(() => {
+        // the list stays as it was, with a line saying it could not be refreshed; Refresh tries again
+        loaded = true; status.textContent = t('s.phoneMic.setupFailed'); fill();
+      });
+      fill();
+      load();
+      // the widget's own address and the kiosk switch are other fields of the same inspector: follow the address as it
+      // is typed, and the switch on change (its own handler stores the value first, the event then bubbles up here)
+      queueMicrotask(() => {
+        const inspector = select.closest('.field')?.parentElement;
+        inspector?.addEventListener('input', opensLine);
+        inspector?.addEventListener('change', opensLine);
+      });
+      // what Home Assistant needs: two add-ons (from its Marketplace or HACS) and one setting
+      // configuration.yaml, not text to translate: two lines, as it is pasted
+      const FRAME_SETTING = ['http:', '  use_x_frame_options: false'].join('\n');
+      const link = (href, text) => h('a', { href, target: '_blank', rel: 'noopener' }, text);
+      const needs = h('ul', { style: { margin: '4px 0', paddingLeft: '18px' } },
+        h('li', {}, link('https://github.com/dancho12/ha-phonebox-embed', 'PhoneBox embed'), ' — ', t('s.hadash.embedWhat')),
+        h('li', {}, link('https://github.com/NemesisRE/kiosk-mode', 'kiosk-mode'), ' — ', t('s.hadash.kioskWhat')),
+        h('li', {}, h('pre', { style: { margin: '2px 0', userSelect: 'all' } }, FRAME_SETTING), t('s.hadash.frameWhat')));
+      return field(h('div', { class: 'row', style: { gap: '8px' } }, select, h('button', { class: 'btn sm', onclick: load }, t('s.js.refresh'))), custom, status, opens,
+        h('div', { class: 'hint' }, t('s.hadash.help'), needs, link('https://github.com/ersinkoc/phonebox/blob/main/docs/HOME-ASSISTANT.md', t('s.hadash.guide'))));
+    }
     case 'steam-games': return steamGamesEditor(w, o, set);
     case 'plex-playlists': return plexPlaylistsEditor(w, o, set);
     case 'shortcuts': {
@@ -2946,6 +3051,8 @@ const TRIGGERS = {
   'calendar-event': { label: 'a calendar event is on', match: 'any event (or: meeting|call)' },
   'obs-live': { label: 'OBS is recording or streaming' },
   'cpu-above': { label: 'the CPU is busy', value: '% (for 15 s)', def: 85 },
+  'cpu-temp-above': { label: 'the CPU temperature is above', value: '°C (for 15 s)', def: 85 },
+  'phone-battery-temp-above': { label: 'the phone battery temperature is above', value: '°C', def: 40 },
   idle: { label: 'I am away from the PC', value: 'minutes', def: 5 },
   time: { label: 'it is between', match: '22:00-07:00' },
   push: { label: 'a pushed value', match: 'key, e.g. doorbell' },
@@ -3152,6 +3259,7 @@ function renderWebhooks(lan) {
     [t('s.wh.exTtl'), `curl -X POST "${local}/api/push/door?ttl=600" -d open`],
     [t('s.wh.exNotify'), `curl -X POST ${local}/api/notify -H "Content-Type: application/json" -d "{\\"title\\":\\"Deploy\\",\\"text\\":\\"Production is live\\",\\"level\\":\\"ok\\"}"`],
     [t('s.wh.exGoto'), `curl -X POST ${local}/api/goto/music`],
+    [t('s.wh.exGotoNext'), `curl -X POST ${local}/api/goto/next`],
     [t('s.wh.exRefresh'), `curl -X POST ${local}/api/refresh`],
     ['PowerShell', `Invoke-RestMethod -Method Post ${local}/api/push/cpu-fan -Body 1450`],
   ];
@@ -3354,6 +3462,7 @@ function actionFields(s, upd, text, cmdIn, preset) {
       s.cmd = k === 'run' ? '' : 'builtin:' + k;
       if (k !== 'macro') delete s.steps;
       if (k !== 'cycle') delete s.cycle; else s.cycle ??= [];
+      if (k !== 'run') delete s.value; // only a key that starts a program or opens an address takes a value
       if (k === 'cycle') s.toggle = false;
       s.args = null; s.cwd = null;
       changed(); renderEditor();
@@ -3391,11 +3500,26 @@ function actionFields(s, upd, text, cmdIn, preset) {
 
   const isMute = s.cmd === 'builtin:mute';
   if (kind !== 'cycle') fields.push(h('label', { class: 'check', style: { marginTop: '4px' } },
-    h('input', { type: 'checkbox', checked: !!s.toggle || isMute, disabled: isMute, onchange: (e) => { s.toggle = e.target.checked; changed(); renderEditor(); } }),
+    h('input', { type: 'checkbox', checked: !!s.toggle || isMute, disabled: isMute, onchange: (e) => { s.toggle = e.target.checked; if (s.toggle) delete s.value; changed(); renderEditor(); } }),
     isMute ? t('s.k.toggleLabelMute') : t('s.k.toggleLabel')));
+  if (kind === 'run' && !s.toggle) {
+    // the agent gives a number only to a key that starts a program or opens an address: a built-in command (lock,
+    // wake…), typed or picked as a preset, has no range
+    const box = h('div', {});
+    let shown = null;
+    const fill = () => {
+      const can = !/^\s*builtin:/i.test(s.cmd || '');
+      if (!can) delete s.value;
+      if (can !== shown) { shown = can; box.replaceChildren(...(can ? valueFields(s) : [])); }
+    };
+    cmdIn.addEventListener('input', fill);
+    preset.addEventListener('change', fill);
+    fill();
+    fields.push(box);
+  }
   if (s.toggle && !isMute) {
     fields.push(text('stateKey', t('s.k.stateKey'), 'e.g. teams-muted',
-      tc('A value pushed to /api/push/<key> (true / on / 1 = on). Without it the phone shows the state after each tap.')));
+      tc('A value pushed to /api/push/<key> (true / on / 1 = on), or <key>=<value> to be on while the key holds that value. Without it the phone shows the state after each tap.')));
     if (kind === 'run') fields.push(text('offCmd', t('s.cd.offCmdPlaceholder'), t('s.cd.offCmdHint')), text('offArgs', t('s.k.offArgs'), ''));
   }
   // holding the key on the phone runs another key (a key that was never saved has no id to point at yet)
@@ -3405,6 +3529,22 @@ function actionFields(s, upd, text, cmdIn, preset) {
       h('option', { value: '' }, t('s.k.longPressNone')),
       ...others.map((o) => h('option', { value: o.id, selected: o.id === s.longPress }, o.label || o.id))),
     h('span', { class: 'hint' }, t('s.k.longPressHint'))));
+  return fields;
+}
+
+// A number sent with a run (phonebox.run(id, value) on a Custom HTML page, or POST /api/run/<id>?value=): off unless
+// the key gives a range. The agent checks the number against it and passes it as an argument of its own.
+function valueFields(s) {
+  const on = !!s.value;
+  const fields = [h('label', { class: 'check', style: { marginTop: '4px' } },
+    h('input', { type: 'checkbox', checked: on, onchange: (e) => { if (e.target.checked) s.value = { min: 0, max: 100, step: 1 }; else delete s.value; changed(); renderEditor(); } }),
+    t('s.k.valueTakes'))];
+  if (!on) return fields;
+  const num = (key, label) => h('div', { class: 'field' }, h('label', {}, label),
+    h('input', { type: 'number', step: 'any', class: 'technical-input', value: s.value[key] ?? '', 'aria-label': label,
+      oninput: (e) => { const v = e.target.value.trim(); if (v === '' || !Number.isFinite(Number(v))) delete s.value[key]; else s.value[key] = Number(v); changed(); } }));
+  fields.push(h('div', { class: 'row', style: { gap: '8px' } }, num('min', t('s.k.valueMin')), num('max', t('s.k.valueMax')), num('step', t('s.k.valueStep'))),
+    h('span', { class: 'hint' }, t('s.k.valueHint')), h('span', { class: 'hint' }, t('s.k.valueAddress')));
   return fields;
 }
 
@@ -3854,6 +3994,10 @@ function renderAppearanceSettings() {
 
 const t = (k, v) => (window.PhoneBoxI18n ? window.PhoneBoxI18n.t(k, v) : k);
 const tc = (s) => (window.PhoneBoxI18n?.tc ? window.PhoneBoxI18n.tc(s) : s);
+function renderLhmSetup() {
+  const port = cfg?.libreHardwareMonitorPort;
+  if (Number.isInteger(port) && port >= 1 && port <= 65535) $('lhmSetup').textContent = t('s.lhm.setup', { port });
+}
 // tc() with {name} placeholders filled in after the lookup; a declaration so code above may call it too
 function tcv(s, vars) { return Object.entries(vars).reduce((r, [k, v]) => r.split(`{${k}}`).join(String(v)), tc(s)); }
 
@@ -3871,6 +4015,7 @@ function localizeCatalog() {
     w.category = tc(w.category);
     for (const o of w.options || []) {
       if (o.label) o.label = tc(o.label);
+      if (o.labelWhen?.label) o.labelWhen.label = tc(o.labelWhen.label);
       if (o.section) o.section = tc(o.section);
       for (const c of o.choices || []) if (c[1]) c[1] = tc(c[1]);
     }
@@ -3891,6 +4036,7 @@ function applyLanguageUi(langPref) {
   if ($('langSel')) $('langSel').value = I18n.getPref();
   if ($('displayLangSel')) $('displayLangSel').value = I18n.getPref();
   I18n.applyDom();
+  renderLhmSetup();
   updateStageText();
   $('chargeRangeAnd').textContent = tc('and');
   if ($('advancedVersionLabel')) $('advancedVersionLabel').textContent = tc('Version');
@@ -3941,11 +4087,13 @@ function bindForm() {
       let val = el.type === 'checkbox' ? el.checked : el.value;
       if (type === 'num') val = parseFloat(val);
       if (type === 'int') val = parseInt(val || '0', 10);
+      if (p === 'libreHardwareMonitorPort') val = el.valueAsNumber;
       if (type === 'device-serials') val = [...new Set(val.split('\n').map(s => s.trim()).filter(Boolean))];
       if (type === 'stock-symbols') val = [...new Set(val.toLowerCase().split(/[\n,;]+/).map(s => s.trim()).filter(Boolean))];
       if (type === 'hour12') val = val === 'true' ? true : val === 'auto' ? 'auto' : false;
       if (p === 'adbPath' && val === '') val = null;
       setPath(cfg, p, val);
+      if (p === 'libreHardwareMonitorPort') renderLhmSetup();
       $('nbv').textContent = Math.round(cfg.night.brightness * 100) + '%';
       if (p === 'charge.method') renderCharge();
       if (p === 'lan.enabled') renderLanStatus();
@@ -4008,6 +4156,8 @@ function renderLanStatus() {
     : !want && lanInfo.configured ? t('s.wifi.saveToTurnOff')
     // saved as off: the agent refuses Wi-Fi requests at once, even though the port is only released by a restart
     : !lanInfo.configured ? t('s.wifi.off')
+    // the port could not be opened when the agent started, so it left Wi-Fi off rather than stop
+    : lanInfo.portProblem ? t({ reserved: 's.wifi.portReserved', 'in-use': 's.wifi.portInUse' }[lanInfo.portProblem] || 's.wifi.portFailed', { port: lanInfo.port })
     : lanInfo.active ? t('s.wifi.listening', { port: lanInfo.port }) : t('s.wifi.restartToListen');
 }
 
@@ -4095,6 +4245,7 @@ async function loadInfo() {
 // The form reads every section it binds and renders, so a config without one — an older export, or a
 // hand-trimmed paste in Apply JSON — gets the same defaults a fresh load does before anything renders.
 function fillDefaults() {
+  cfg.libreHardwareMonitorPort ??= 8085;
   cfg.pages = fitPages(cfg.pages); cfg.shortcuts ??= []; cfg.rules ??= []; cfg.display ??= {}; cfg.display.wallpaper ??= { dim: 45, blur: 0 }; cfg.night = { enabled: true, start: '00:30', end: '07:30', brightness: 0.02, ...cfg.night }; cfg.weather ??= {}; cfg.weather.unit ??= 'celsius'; cfg.weather.model ??= ''; cfg.photos ??= { source: 'folder', folder: '', subfolders: true, immichUrl: '', immichKey: '', immichAlbum: '', immichAlbumName: '' }; cfg.lan ??= { enabled: false, port: 8766 }; cfg.updates ??= { auto: true, repo: 'ersinkoc/phonebox' }; cfg.claude ??= { phoneApprovals: true, timeoutSec: 90, onlyWhenAway: false, shareSessionTitles: false, shareConversation: false, watchWsl: false }; cfg.claude.extraCredentialDirs ??= []; cfg.opencode ??= { phoneApprovals: false, timeoutSec: 90, onlyWhenAway: false, alwaysCountdownSec: 10, watchWsl: false, shareSessionTitles: false, sessions: false };
   cfg.codexBar ??= { providers: ['claude', 'codex', 'antigravity', 'grok'], rotate: true, pageSize: 2, rotateInterval: 8 };
   for (const [k, v] of Object.entries({ language: 'auto', hour12: false, idleReturnSec: 90, switchCountdownSec: 3, touchGraceSec: 20, minDwellSec: 15, holdMaxMin: 30, keepAwake: true, openOnConnect: true,
@@ -4137,6 +4288,7 @@ function save() {
   return saving;
 }
 async function doSave() {
+  if (!$('lhmHelp').hidden && !$('lhmPort').reportValidity()) return false;
   const headers = { 'Content-Type': 'application/json' };
   if (cfgVersion) headers['X-Config-Version'] = cfgVersion;
   let r;

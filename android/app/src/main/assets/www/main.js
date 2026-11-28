@@ -63,7 +63,7 @@ export const $ = (id) => document.getElementById(id);
 // The native bridge (window.Android) is in every frame, sandboxed widgets included, so each call carries a key that only
 // the panel's own frames receive (MainActivity.bridgeKey). This wrapper adds it.
 const BRIDGE = ['battery', 'buzz', 'haptic', 'is24Hour', 'pcs', 'selectPc', 'forgetPc', 'setBrightness', 'setHomeScreen', 'setOrientation',
-  'setPinned', 'setVolumeKeys', 'setStandby', 'setLanguage', 'transport', 'sensors', 'version', 'canListen', 'listen', 'stopListening', 'cancelListening', 'trackpad', 'canWake', 'wakePc', 'openBridge'];
+  'setPinned', 'setVolumeKeys', 'setStandby', 'setLanguage', 'transport', 'sensors', 'version', 'canListen', 'listen', 'stopListening', 'cancelListening', 'trackpad', 'canWake', 'wakePc', 'openBridge', 'phoneMedia', 'phoneMediaArt', 'phoneMediaControl', 'phoneAudio', 'phoneVolume', 'phoneMute'];
 export const bridge = typeof Android === 'undefined' ? null : Object.fromEntries(BRIDGE.filter((m) => typeof Android[m] === 'function')
   .map((m) => [m, (...args) => Android[m](window.__phoneboxKey || '', ...args)]));
 // Live preview inside the agent's layout editor: the layout comes from the editor (unsaved), not from the agent.
@@ -900,6 +900,16 @@ export function setVolDragging(control, dragging) {
 // the agent says how old the position was when it sent it (it was read up to a second before the 1 s tick sent it);
 // counting from "that long before it arrived" keeps the bar from running behind. Capped: a bogus age must not jump it.
 const mediaSampleAt = (m) => performance.now() - Math.min(Math.max(Number(m?.ageMs) || 0, 0), 5000);
+export const mediaRate = (m) => {
+  const r = Number(m?.playbackRate);
+  return Number.isFinite(r) && r > 0 ? r : 1;
+};
+export const mediaPosMs = (m, now = performance.now()) => {
+  if (!m) return 0;
+  const elapsed = m.playing ? Math.max(0, now - m.at) * mediaRate(m) : 0;
+  const pos = (Number(m.posMs) || 0) + elapsed;
+  return m.durMs > 0 ? Math.min(m.durMs, Math.max(0, pos)) : Math.max(0, pos);
+};
 // The next sample of the same track is not trusted blindly: the bar is counted on the phone between samples, and each
 // sample is a second old and read at a slightly different moment, so taking it as is makes the time stutter. A bar
 // within 0.3 s of the sample stays as it is, up to 1.5 s off it moves 30 % of the way, and anything bigger (a seek, a
@@ -911,19 +921,98 @@ export function mediaFrom(prev, m) {
   // just after the user moved the position bar the agent's samples still hold the old position for a moment: keep the
   // chosen one until a sample agrees with it (or the hold runs out)
   if (prev?.hold > now && prev.title === m.title && prev.app === m.app) {
-    const target = prev.posMs + (prev.playing ? now - prev.at : 0);
-    if (Math.abs(next.posMs + (m.playing ? now - next.at : 0) - target) >= 1500) return { ...next, posMs: prev.posMs, at: prev.at, hold: prev.hold };
+    const target = mediaPosMs(prev, now);
+    if (Math.abs(mediaPosMs(next, now) - target) >= 1500) {
+      return mediaRate(prev) === mediaRate(next)
+        ? { ...next, posMs: prev.posMs, at: prev.at, hold: prev.hold }
+        : { ...next, posMs: target, at: now, hold: prev.hold };
+    }
   }
-  if (!prev || !prev.playing || !m.playing || prev.title !== m.title || prev.app !== m.app || prev.durMs !== m.durMs) return next;
-  const shown = prev.posMs + (now - prev.at);
-  const off = next.posMs + (now - next.at) - shown;
+  if (!prev || !prev.playing || !m.playing || prev.title !== m.title || prev.app !== m.app || prev.durMs !== m.durMs || mediaRate(prev) !== mediaRate(next)) return next;
+  const shown = mediaPosMs(prev, now);
+  const off = mediaPosMs(next, now) - shown;
   if (Math.abs(off) < 300) return { ...next, posMs: prev.posMs, at: prev.at };
   if (Math.abs(off) < 1500) return { ...next, posMs: shown + off * 0.3, at: now };
   return next;
 }
-export const setMediaState = (m) => {
-  if (D.state) D.state.media = m || null;
-  media = mediaFrom(media, m);
+// The phone's own music (Android's media sessions, read by the app; it never leaves the phone). It is shown only while the
+// computer plays nothing, so a song on the computer always wins; its buttons then go to the phone, not the agent.
+// D.state.media stays the agent's own reading: the whole of D.state is handed to Custom HTML widgets, and the phone's song must
+// not reach their scripts. The widgets read the merged song from `media` (below), which is only for the panel's own code.
+let agentMedia = null;   // what the agent said last
+let agentAt = 0;         // when that was true (its age counted in), so it can be counted on without taking it for a new reading
+let phoneMedia = null;   // what the phone plays (the app's media object, with phone: true), or null
+let phoneAt = 0;         // when it arrived: its position was true then, and is counted on from there
+let phoneJson = 'null';  // the last message from the phone, to tell a repeat from a change
+let phoneMediaRead = false;
+// the phone's song with its position counted up to now, so every state frame (each second) restates it without a jump back
+const phoneNow = (both) => ({ ...phoneMedia, posMs: mediaPosMs({ ...phoneMedia, at: phoneAt }), ageMs: 0, both });
+// the agent's last song counted up to now: used when the phone changed and the agent has said nothing new (not a fresh sample)
+const agentNow = (both) => (agentMedia ? { ...agentMedia, posMs: mediaPosMs({ ...agentMedia, at: agentAt }), ageMs: 0, both } : null);
+// While the phone has a song the widget offers a switch (computer | phone), so one can look at, or go back to, the computer even
+// when it plays nothing. Without a choice the one that plays is shown (the computer's first when both play); when neither plays
+// the one that was shown stays shown (Play then starts that one). A tap picks one and keeps it until the phone has no song
+// left, and then the next time it has one the widget starts by itself again.
+let mediaChoice = null; // 'phone' | 'mac' | null
+let lastShown = 'mac';  // which side the widget showed last
+export let swapOn = false;    // the switch is shown
+export let swapPhone = false; // and it points at the phone's side
+export const setMediaChoice = (choice) => { mediaChoice = choice === 'phone' ? 'phone' : 'mac'; setMediaState(agentMedia, false); };
+/** The song the widgets show. [fresh]: [fromAgentState] is a new reading of the agent's; else the last one is counted on. */
+export function effectiveMedia(fromAgentState, fresh = true) {
+  if (fresh) {
+    agentMedia = fromAgentState || null;
+    if (agentMedia) agentAt = mediaSampleAt(agentMedia);
+  }
+  if (!phoneMediaRead) {
+    phoneMediaRead = true;
+    try { const j = bridge?.phoneMedia?.(); if (j && j !== 'null') { phoneMedia = JSON.parse(j); phoneAt = performance.now(); phoneJson = j; } } catch (_) {}
+  }
+  if (!phoneMedia) mediaChoice = null;
+  const both = !!(phoneMedia && agentMedia);
+  const computers = () => (fresh ? (both ? { ...agentMedia, both: true } : agentMedia) : agentNow(both));
+  let out;
+  if (phoneMedia && mediaChoice) out = mediaChoice === 'phone' ? phoneNow(true) : computers();
+  else if (agentMedia?.playing) out = computers();
+  else if (phoneMedia?.playing) out = phoneNow(both);
+  else if (both) out = lastShown === 'phone' ? phoneNow(true) : computers(); // neither plays: what was shown stays
+  else out = phoneMedia ? phoneNow(false) : computers();
+  if (out) lastShown = out.phone ? 'phone' : 'mac';
+  swapOn = !!phoneMedia;
+  swapPhone = !!out?.phone;
+  return out;
+}
+export const phoneMediaControl = (action, ms) => { try { return !!bridge?.phoneMediaControl?.(action, ms || 0); } catch (_) { return false; } };
+// the volume row follows the song shown: the phone's own media volume for the phone's song, the computer's otherwise
+// a bridge call every second the widget redraws would be wasteful: the reading is kept for a few seconds, and dropped when the panel changes it
+let audioAt = -1e9, audioNow = null;
+export const phoneAudio = () => {
+  const now = performance.now();
+  if (now - audioAt < 3000 && now >= audioAt) return audioNow;
+  try { const j = bridge?.phoneAudio?.(); audioNow = j && j !== 'null' ? JSON.parse(j) : null; } catch (_) { audioNow = null; }
+  audioAt = now;
+  return audioNow;
+};
+export const phoneVolume = (percent) => { audioAt = -1e9; try { return !!bridge?.phoneVolume?.(percent); } catch (_) { return false; } };
+export const phoneMute = () => { audioAt = -1e9; try { return !!bridge?.phoneMute?.(); } catch (_) { return false; } };
+export const phoneMediaArt = (id) => { try { return bridge?.phoneMediaArt?.(id) || ''; } catch (_) { return ''; } };
+window.onPhoneMedia = (json) => {
+  const next = json && json !== 'null' ? json : 'null';
+  if (phoneMediaRead && next === phoneJson) return; // the same message again (null after null, with the switch off): nothing to do
+  phoneJson = next;
+  try { phoneMedia = next === 'null' ? null : JSON.parse(next); } catch (_) { phoneMedia = null; }
+  phoneAt = performance.now();
+  phoneMediaRead = true;
+  const wasPhone = !!media?.phone, wasSwap = swapOn;
+  const shown = effectiveMedia(agentMedia, false);
+  // the computer's song stays what is shown and nothing about the switch changed: no redraw, and no old agent sample taken for a new one
+  if (!shown?.phone && !wasPhone && swapOn === wasSwap) return;
+  media = mediaFrom(media, shown);
+  emit('state');
+};
+export const setMediaState = (m, fresh = true) => {
+  if (fresh && D.state) D.state.media = m || null; // the agent's own reading, never the phone's
+  media = mediaFrom(media, effectiveMedia(m, fresh));
   emit('state');
 };
 // The state frame carries the agent's last media reading; it reads the players every second only while someone asks.
@@ -969,6 +1058,7 @@ export const setAmbient = (rgb) => document.documentElement.style.setProperty('-
 
 /** The empty media card. A function, not a constant: its texts are translated when the widget is built. */
 export const mediaHtml = () => `
+  <button class="m-swap" hidden aria-label="${t('w.mediaSwitch')}" title="${t('w.mediaSwitch')}" data-i18n-aria="w.mediaSwitch" data-i18n-title="w.mediaSwitch"><svg class="sw-pc" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18v11H3zm5 13h8v2H8z"/></svg><svg class="sw-ph" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 2h8a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zm4 17a1 1 0 1 0 0-2 1 1 0 0 0 0 2z"/></svg></button>
   <div class="m-top">
     <div class="art-wrap"><img class="art" alt=""><div class="art-ph">♪</div></div>
     <div class="m-text"><div class="m-app"><span class="m-source-icon" aria-hidden="true"></span><span class="m-app-name">Media</span></div><div class="m-title">${t('w.nothingPlaying')}</div><div class="m-artist">${t('w.startOnPc')}</div></div>
@@ -1087,14 +1177,26 @@ export function fillIcon(box, g) {
     img.onload = () => {
       if (ICON_CACHE.size >= MAX_ICON_CACHE) {
         const oldest = ICON_CACHE.keys().next().value;
-        if (oldest !== undefined) ICON_CACHE.delete(oldest);
+        if (oldest !== undefined) {
+          URL.revokeObjectURL(ICON_CACHE.get(oldest).src);
+          ICON_CACHE.delete(oldest);
+        }
       }
+      // a second load of the same name may finish first: drop the entry it replaces with its blob URL
+      const replaced = ICON_CACHE.get(g.name);
+      if (replaced && replaced !== img) URL.revokeObjectURL(replaced.src);
       ICON_CACHE.set(g.name, img);
       box.textContent = '';
       box.style.background = 'transparent';
       box.appendChild(img);
     };
-    img.src = `${API}/procs/icon?name=${encodeURIComponent(g.name)}`;
+    img.onerror = () => { if (img.src.startsWith('blob:')) URL.revokeObjectURL(img.src); };
+    // fetched with the panel header rather than as a plain <img>: otherwise any page in a widget's frame could load
+    // the icon and tell from load or error whether a program runs on the computer
+    fetch(`${API}/procs/icon?name=${encodeURIComponent(g.name)}`, { headers: PANEL_HEADERS })
+      .then((r) => (r.ok ? r.blob() : null))
+      .then((blob) => { if (blob) img.src = URL.createObjectURL(blob); })
+      .catch(() => {});
   }
 }
 
@@ -1474,16 +1576,21 @@ export function handleEvent(e) {
   if (PREVIEW && (e.kind === 'goto' || e.kind === 'back' || e.kind === 'reload')) return; // the editor picks the page
   if (e.kind === 'approval' || e.kind === 'approval-done') loadApprovals();
   else if (e.kind === 'notify' && e.data) handleNotify(e.data);
-  else if (e.kind === 'goto' && e.data) requestPage(e.data);
+  else if (e.kind === 'goto' && e.data) {
+    // "next" and "prev" are relative: the panel alone knows which page it shows, so they step without a queue (#616).
+    // They carry e.data.step, not e.data.page: a page id called "next" or "prev" must keep working through the queue.
+    if (e.data.step === 'next' || e.data.step === 'prev') stepPage(e.data.step);
+    else requestPage(e.data);
+  }
   else if (e.kind === 'back' && e.data) requestBack(e.data.rule);
   else if (e.kind === 'refresh') { loadConfig(); loadQuotas(); loadWork(); loadPush(); loadWeather(true); loadCalendar(); }
   else if (e.kind === 'reload') location.reload();
 }
 
 export const WIDGET_ICONS = { camera: '📹', dictate: '🎙️', spectrum: '📶', 'app-console': '🎛️', discord: '💬', 'discord-bar': '🔊', steam: '👥', 'steam-activity': '🔔', rules: '⚡', chargecare: '🔋', nextup: '⏭️', moon: '🌙', wordclock: '🔤', clock: '🕒', weather: '⛅', forecast: '🌦️', media: '🎵', lyrics: '🎤', stat: '📈', gauge: '⏲️', chart: '📊', meters: '💾', gpu: '🎮', quotas: '✳️', sessions: '🤖',
-  github: '🐙', processes: '⚙️', shortcuts: '🎛️', button: '🔘', worldclock: '🌍', calendar: '📅', pomodoro: '🍅', countdown: '⏳', note: '📝', command: '💻',
+  github: '🐙', processes: '⚙️', shortcuts: '🎛️', button: '🔘', worldclock: '🌍', calendar: '📅', pomodoro: '🍅', focushistory: '📈', countdown: '⏳', note: '📝', command: '💻',
   push: '📡', inbox: '📬', label: '🔤', analog: '🕰️', progress: '📆', stopwatch: '⏱️', timer: '⏲️', counter: '🔢', breathe: '🫁', quote: '💬',
-  checklist: '✅', battery: '🔋', topprocs: '🔥', quotaring: '🎯', volume: '🔊', sun: '🌅', air: '🍃', hackernews: '📰', feeds: '🗞️', photos: '🖼️', exchange: '💱', crypto: '🪙', image: '🖼️', pcswitch: '🖥️', pagebuttons: '🧭', 'plex-queue': '🎛️', 'plex-playlists': '🎶' };
+  checklist: '✅', battery: '🔋', topprocs: '🔥', quotaring: '🎯', volume: '🔊', sun: '🌅', air: '🍃', hackernews: '📰', hadash: '🏡', feeds: '🗞️', photos: '🖼️', exchange: '💱', crypto: '🪙', image: '🖼️', pcswitch: '🖥️', pagebuttons: '🧭', 'plex-queue': '🎛️', 'plex-playlists': '🎶' };
 
 // ================================================================= pages
 export const pager = $('pager');
@@ -1521,8 +1628,9 @@ export function buildLayout() {
   document.documentElement.style.setProperty('--pb-cols', String(designed.cols));
   document.documentElement.style.setProperty('--pb-rows', String(designed.rows));
   const h12 = hour12();
-  // the active language belongs in the key: the widgets render their texts once, when they are created
-  const key = JSON.stringify([next, cfg.shortcuts, cfg.display?.showSeconds, cfg.display?.hour12, h12, cfg.display?.appearance, viewport.cols, viewport.rows, designed.cols, designed.rows, portrait, I18n?.getLang()]);
+  // the active language belongs in the key: the widgets render their texts once, when they are created; so does the
+  // Home Assistant address, which the dashboard widget reads once
+  const key = JSON.stringify([next, cfg.shortcuts, cfg.homeAssistant, cfg.display?.showSeconds, cfg.display?.hour12, h12, cfg.display?.appearance, viewport.cols, viewport.rows, designed.cols, designed.rows, portrait, I18n?.getLang()]);
   if (key === layoutKey) return;
   layoutKey = key;
   lastHour12 = h12;
@@ -1532,6 +1640,12 @@ export function buildLayout() {
   mounted = [];
   closeSheet();
   pager.replaceChildren();
+  // the old layout's backgrounds are gone: release their pictures and stop their requests
+  for (const bg of photoBg.values()) {
+    for (const u of bg.urls) URL.revokeObjectURL(u);
+    bg.inflight?.abort();
+  }
+  photoBg.clear();
   pages.forEach((p, pi) => {
     const grid = h('div', 'grid');
     const pageAppearance = PhoneBoxAppearance.resolve(cfg.display?.appearance, p.appearance);
@@ -1556,6 +1670,20 @@ export function buildLayout() {
       mounted.push({ pi, def: inst.needs ? { ...def, needs: inst.needs, always: inst.always ?? def.always } : def, inst, ctx, dirty: true });
     }
     const sec = h('section', 'page', grid);
+    // a page's photo background (Settings › Pages): a dimmed picture from the Photo frame's folder behind the
+    // widgets; the layers crossfade like the Photo frame widget does
+    if (p.photoBg?.enabled) {
+      const dim = Math.max(0, Math.min(90, +p.photoBg.dim ?? 45));
+      const bg = h('div', 'page-bg');
+      const imgs = [h('img', 'page-bg-img'), h('img', 'page-bg-img')];
+      for (const im of imgs) { im.alt = ''; im.decoding = 'async'; }
+      const shade = h('div', 'page-bg-dim');
+      shade.style.setProperty('--pb-dim', String(dim / 100));
+      bg.append(...imgs, shade);
+      sec.prepend(bg);
+      // the tick drives the slideshow: fetch the list, then a new picture every minute on this page only
+      photoBg.set(p.id, { id: p.id, layer: imgs, front: 0, inflight: null, order: [], pos: 0, listAt: 0, nextAt: 0, every: 60_000, urls: new Set(), alive: true });
+    }
     PhoneBoxAppearance.page(sec, grid, pageAppearance);
     sec.dataset.id = p.id;
     pager.appendChild(sec);
@@ -1598,6 +1726,84 @@ export function setActive(all = false) {
       m.dirty = false;
       for (const k of m.def.needs) runUpdate(m, k);
     }
+  }
+}
+
+// ---------------------------------------------------------------- a page's photo background (Settings › Pages)
+// One dimmed picture from the Photo frame's folder behind a page's widgets. Like the Photo frame widget it keeps
+// its two layers crossfading and asks for the next picture on a timer; the only difference is that it is a layer of
+// the page itself, so the tick drives it directly instead of a widget emitter.
+const photoBg = new Map(); // page id -> { layer, front, inflight, nextAt, urls, alive }
+
+function bgVisible(id) {
+  // a neighbour page and the night screen keep ticking too: only the shown page may change its background
+  return !nightOn && pages[curPage]?.id === id;
+}
+
+async function bgNext(st) {
+  if (st.inflight || !st.order.length) return;
+  const id = st.order[st.pos];
+  st.pos = (st.pos + 1) % st.order.length;
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 20_000);
+  // aborting doesn't always settle a body that stalled half-way, so the read itself has a deadline that rejects
+  let late;
+  const deadline = new Promise((_, fail) => { late = setTimeout(() => fail(new Error('timeout')), 20_000); });
+  deadline.catch(() => {});
+  st.inflight = ctl;
+  try {
+    const r = await Promise.race([fetch(`${API}/photos/${encodeURIComponent(id)}`, { cache: 'no-store', headers: PANEL_HEADERS, signal: ctl.signal }), deadline]);
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const url = URL.createObjectURL(await Promise.race([r.blob(), deadline]));
+    if (!st.alive || ctl.signal.aborted) { URL.revokeObjectURL(url); return; }
+    st.urls.add(url);
+    const next = st.layer[1 - st.front], prev = st.layer[st.front];
+    // the request stays in flight until the image has decoded, so a slow photo is never overtaken
+    const ok = await new Promise((done) => {
+      next.onload = () => done(true);
+      next.onerror = () => done(false);
+      ctl.signal.addEventListener('abort', () => done(false));
+      next.src = url;
+    });
+    next.onload = next.onerror = null;
+    // hidden while it loaded (another page or the night screen): drop it rather than change a hidden page
+    if (!ok || !st.alive || ctl.signal.aborted || !bgVisible(st.id)) {
+      if (next.src === url) next.removeAttribute('src');
+      URL.revokeObjectURL(url); st.urls.delete(url);
+      if (!ok) st.nextAt = Date.now() + 5000;
+      return;
+    }
+    next.classList.add('on'); prev.classList.remove('on');
+    st.front = 1 - st.front;
+    const old = st.shown; st.shown = url;
+    // the old image is released once the crossfade is over
+    if (old) setTimeout(() => { if (st.urls.delete(old)) URL.revokeObjectURL(old); }, 1200);
+  } catch (_) {
+    st.nextAt = Date.now() + 5000; // a missing or slow photo: try the next one soon
+  } finally { clearTimeout(timer); clearTimeout(late); st.inflight = null; }
+}
+
+function updatePhotoBg() {
+  if (nightOn) return;
+  for (const [id, st] of photoBg) {
+    if (!st.alive || !bgVisible(id)) continue;
+    const now = Date.now();
+    if (!st.listAt || now - st.listAt > 10 * 60_000) st.listAt = now, st.order = [], st.pos = 0, bgLoadList(st);
+    if (st.order.length && now >= st.nextAt) { st.nextAt = now + st.every; bgNext(st); }
+  }
+}
+
+async function bgLoadList(st) {
+  st.listAt = Date.now();
+  try {
+    const r = await api('/photos', 'GET', 10_000);
+    if (!st.alive) return;
+    if (r.scanning) { st.listAt = Date.now() - 9 * 60_000; return; } // ask again in a minute
+    const list = Array.isArray(r.ids) ? r.ids : [];
+    st.order = list; st.pos = 0;
+    if (!list.length) st.listAt = Date.now() - 9 * 60_000; // nothing to show: ask again in a minute
+  } catch (_) {
+    st.listAt = Date.now() - 9 * 60_000; // offline: ask again in a minute
   }
 }
 
@@ -1772,6 +1978,14 @@ export function gotoPageRef(ref) {
   lastTouch = Date.now();
   goPage(n, Math.abs(n - curPage) > 1);
   return n;
+}
+
+/** The next or previous page from the computer (/api/goto/next, /api/goto/prev): the panel alone knows which page it
+ *  shows, so the request carries no position of its own (#616). Like a swipe or an arrow key: it does not queue. */
+export function stepPage(dir) {
+  if (PREVIEW || pages.length < 2) return;
+  lastTouch = Date.now();
+  goPage(curPage + (dir === 'prev' ? -1 : 1), true);
 }
 
 let procsSort = 'cpu';
@@ -2269,6 +2483,7 @@ let swipeStartY = 0;
 let swipeStartPage = 0;
 let swipeStartTime = 0;
 let swipeTracking = false;
+let swipeLastX = 0, swipeLastY = 0;
 
 /**
  * Whether a sideways swipe that starts on el turns the page, as the browser decides it from touch-action: the wrap at
@@ -2293,17 +2508,22 @@ pager.addEventListener('touchstart', (e) => {
   swipeStartY = e.touches[0].clientY;
   swipeStartPage = curPage;
   swipeStartTime = Date.now();
+  swipeLastX = swipeStartX; swipeLastY = swipeStartY;
   swipeTracking = true;
 }, { passive: true });
 
-pager.addEventListener('touchend', (e) => {
-  if (!swipeTracking || !e.changedTouches || e.changedTouches.length !== 1 || pages.length < 2) {
-    swipeTracking = false;
-    return;
-  }
+// the last place the finger was seen, for a swipe whose end comes as a touchcancel (#651)
+pager.addEventListener('touchmove', (e) => {
+  if (!swipeTracking || e.touches.length !== 1) return;
+  swipeLastX = e.touches[0].clientX; swipeLastY = e.touches[0].clientY;
+}, { passive: true });
+
+/** Wraps to the other end when a quick sideways swipe that began on the first or last page ended at (x, y). */
+function finishSwipe(x, y) {
   swipeTracking = false;
-  const dx = e.changedTouches[0].clientX - swipeStartX;
-  const dy = e.changedTouches[0].clientY - swipeStartY;
+  if (pages.length < 2) return;
+  const dx = x - swipeStartX;
+  const dy = y - swipeStartY;
   const dt = Date.now() - swipeStartTime;
 
   if (dt < 700 && Math.abs(dx) >= 40 && Math.abs(dx) > Math.abs(dy) * 1.3) {
@@ -2315,14 +2535,69 @@ pager.addEventListener('touchend', (e) => {
       goPage(pages.length - 1, true);
     }
   }
+}
+
+pager.addEventListener('touchend', (e) => {
+  if (!swipeTracking || !e.changedTouches || e.changedTouches.length !== 1) { swipeTracking = false; return; }
+  finishSwipe(e.changedTouches[0].clientX, e.changedTouches[0].clientY);
 }, { passive: true });
 
-pager.addEventListener('touchcancel', () => { swipeTracking = false; }, { passive: true });
+// Some WebViews (a Galaxy M52 on Android 13, #651) hand a swipe at the first or last page to their own overscroll and
+// end it with a touchcancel instead of a touchend: the swipe is judged by where the finger was last seen.
+// A touch that began at the screen's very edge is left alone: Android's back gesture ends with a touchcancel too.
+pager.addEventListener('touchcancel', (e) => {
+  if (!swipeTracking) return;
+  if (swipeStartX < 24 || swipeStartX > window.innerWidth - 24) { swipeTracking = false; return; }
+  // the cancelled touch's own last position when the event has it, else the last move seen
+  const t = e.changedTouches?.length === 1 ? e.changedTouches[0] : null;
+  if (t && Number.isFinite(t.clientX) && Number.isFinite(t.clientY)) finishSwipe(t.clientX, t.clientY);
+  else finishSwipe(swipeLastX, swipeLastY);
+}, { passive: true });
+
+const WAKE_MS = 30_000;
+// Cap a contact without any move or release so a missed WebView up/cancel cannot hold the screen awake indefinitely.
+const TOUCH_STALE_MS = 120_000;
+const activePointers = new Map();
+const ignoredPointers = new Set();
+const activeTouchMap = new Map();
+const ignoredTouches = new Set();
+const isNavControl = (e) => !!e.target?.closest?.('#navCard, #navChip');
+function clearActiveInput() {
+  activePointers.clear();
+  ignoredPointers.clear();
+  activeTouchMap.clear();
+  ignoredTouches.clear();
+}
+function clearMousePointers() {
+  for (const [id, p] of activePointers) if (p.mouse) activePointers.delete(id);
+}
+function isTouching(now = Date.now()) {
+  for (const [id, p] of activePointers) if (now - p.at >= TOUCH_STALE_MS) activePointers.delete(id);
+  for (const [id, at] of activeTouchMap) if (now - at >= TOUCH_STALE_MS) activeTouchMap.delete(id);
+  return activePointers.size > 0 || activeTouchMap.size > 0;
+}
+const extendWake = (now = Date.now()) => { wakeUntil = Math.max(wakeUntil, now + WAKE_MS); };
+
+function wakeFromNight(now = Date.now()) {
+  extendWake(now);
+  if (darkRoom) {
+    darkRoom = false;
+    darkSince = lux !== null && lux < 3 ? now : 0;
+  }
+  setNight(false);
+}
+
+function recordInteraction(now = Date.now()) {
+  lastTouch = lastUserTouch = now;
+  if (nightOn) wakeFromNight(now);
+  else extendWake(now);
+}
 
 /** Called by the Android shell (volume keys) and by arrow keys in a desktop browser. */
 window.onAndroidKey = (k) => {
-  lastTouch = lastUserTouch = Date.now();
-  if (nightOn) { wakeUntil = Date.now() + 30_000; setNight(false); return; }
+  const wasNight = nightOn;
+  recordInteraction();
+  if (wasNight) return;
   if (!$('overview').hidden) closeOverview();
   if (k === 'next') goPage(curPage + 1 >= pages.length ? 0 : curPage + 1, true);
   else if (k === 'prev') goPage(curPage - 1 < 0 ? pages.length - 1 : curPage - 1, true);
@@ -2354,13 +2629,97 @@ window.onAndroidBack = () => {
 };
 window.addEventListener('resize', () => { buildLayout(); goPage(curPage, true); fitPageBar(); });
 
-['pointerdown', 'touchstart'].forEach((ev) => document.addEventListener(ev, (e) => {
-  if (dimmed) wakeFromDim();
-  if (e.target?.closest?.('#navCard, #navChip')) return;
-  lastTouch = lastUserTouch = Date.now();
+let lastMoveTouch = 0;
+function noteMove() {
+  if (nightOn || dimmed) return;
+  const now = Date.now();
+  if (Math.abs(now - lastMoveTouch) < 1000) return;
+  lastMoveTouch = now;
+  recordInteraction(now);
+}
+function onTouchBegin(e) {
   if (navQueue.length) { navQueue = navQueue.filter((r) => r.kind !== 'home'); pump(); }
-  if (nightOn) { wakeUntil = Date.now() + 30_000; setNight(false); }
+  recordInteraction();
+}
+window.addEventListener('pointerdown', (e) => {
+  if (dimmed) wakeFromDim();
+  const id = e.pointerId ?? 0;
+  if (isNavControl(e)) { ignoredPointers.add(id); return; }
+  ignoredPointers.delete(id);
+  activePointers.set(id, { at: Date.now(), mouse: e.pointerType === 'mouse' });
+  onTouchBegin(e);
+}, { passive: true, capture: true });
+window.addEventListener('touchstart', (e) => {
+  if (dimmed) wakeFromDim();
+  const list = e.changedTouches?.length ? e.changedTouches : e.touches;
+  const nav = isNavControl(e);
+  const now = Date.now();
+  let nonNav = false;
+  for (let i = 0; list && i < list.length; i++) {
+    const t = list[i];
+    const id = t.identifier ?? i;
+    if (nav || t.target?.closest?.('#navCard, #navChip')) {
+      ignoredTouches.add(id);
+      activeTouchMap.delete(id);
+    } else {
+      ignoredTouches.delete(id);
+      activeTouchMap.set(id, now);
+      nonNav = true;
+    }
+  }
+  if (!nonNav) return;
+  onTouchBegin(e);
+}, { passive: true, capture: true });
+window.addEventListener('pointermove', (e) => {
+  if (e.pointerType === 'mouse' && e.buttons === 0) { clearMousePointers(); return; }
+  if (e.buttons === 0 && e.pointerType !== 'touch' && e.pointerType !== 'pen') return;
+  const id = e.pointerId ?? 0;
+  if (ignoredPointers.has(id) || isNavControl(e)) return;
+  if (activePointers.has(id)) activePointers.set(id, { at: Date.now(), mouse: e.pointerType === 'mouse' });
+  noteMove();
+}, { passive: true, capture: true });
+document.documentElement.addEventListener('pointerleave', clearMousePointers, { passive: true });
+window.addEventListener('touchmove', (e) => {
+  const list = e.changedTouches?.length ? e.changedTouches : e.touches;
+  const nav = isNavControl(e);
+  const now = Date.now();
+  let movedNonNav = false;
+  for (let i = 0; list && i < list.length; i++) {
+    const id = list[i].identifier ?? i;
+    if (ignoredTouches.has(id)) continue;
+    if (activeTouchMap.has(id) || !nav) {
+      activeTouchMap.set(id, now);
+      movedNonNav = true;
+    }
+  }
+  if (movedNonNav) noteMove();
+}, { passive: true, capture: true });
+['pointerup', 'pointercancel'].forEach((ev) => window.addEventListener(ev, (e) => {
+  const id = e.pointerId ?? 0;
+  const ignored = ignoredPointers.delete(id);
+  const tracked = activePointers.delete(id);
+  if (ignored || isNavControl(e) || !tracked) return;
+  if (!nightOn) recordInteraction();
 }, { passive: true, capture: true }));
+['touchend', 'touchcancel'].forEach((ev) => window.addEventListener(ev, (e) => {
+  const ended = e.changedTouches?.length ? e.changedTouches : null;
+  let releasedNonNav = false;
+  if (ended) {
+    for (let i = 0; i < ended.length; i++) {
+      const id = ended[i].identifier ?? i;
+      const ignored = ignoredTouches.delete(id);
+      const tracked = activeTouchMap.delete(id);
+      if (!ignored && tracked && !isNavControl(e)) releasedNonNav = true;
+    }
+  } else if ((e.touches?.length ?? 0) === 0) {
+    releasedNonNav = activeTouchMap.size > 0 && !isNavControl(e);
+    activeTouchMap.clear();
+    ignoredTouches.clear();
+  }
+  if (e.touches && e.touches.length === 0) { activeTouchMap.clear(); ignoredTouches.clear(); }
+  if (releasedNonNav && !nightOn) recordInteraction();
+}, { passive: true, capture: true }));
+window.addEventListener('blur', clearActiveInput);
 
 // ---------------------------------------------------------------- clock tick & night mode
 export function parseHM(s) { const [hh, mm] = (s || '0:0').split(':').map(Number); return hh * 60 + (mm || 0); }
@@ -2390,7 +2749,7 @@ function reconcileUnreachableNight(now = new Date()) {
   const dark = darkRoom && cfg.display?.nightWhenDark === true;
   // a running rule can hold the night screen up (its "night" action): the agent's active list carries ids only, so match them against cfg.rules
   const ruleNight = (D.state?.rules || []).some((id) => (cfg.rules || []).some((r) => r.id === id && r.then === 'night'));
-  setNight((isNight(now) || dark || unreachable || ruleNight) && Date.now() > wakeUntil);
+  setNight((isNight(now) || dark || unreachable || ruleNight) && Date.now() > wakeUntil && !isTouching());
 }
 /**
  * Before widgets are built: a timer that ran out while the panel was closed rings during the build, so the night
@@ -2430,8 +2789,7 @@ window.onAndroidSensor = (kind, value) => {
   } else if (kind === 'proximity' && value === true && cfg.display?.proximityWake !== false && (nightOn || dimmed)) {
     undim();
     if (!nightOn) return;
-    wakeUntil = Date.now() + 30_000;
-    setNight(false);
+    wakeFromNight();
   }
 };
 
@@ -2500,7 +2858,10 @@ export function tick() {
   const now = new Date();
   $('nClock').textContent = fmtNightClock(now);
   $('nDate').textContent = now.toLocaleDateString(LOCALE, { weekday: 'long', day: 'numeric', month: 'long' });
-  if (darkSince && Date.now() - darkSince > 30_000) darkRoom = true;
+  const nowMs = now.getTime();
+  const touching = isTouching(nowMs);
+  if (touching) { lastTouch = lastUserTouch = nowMs; extendWake(nowMs); }
+  if (darkSince && !touching && nowMs - Math.max(darkSince, lastUserTouch) > 30_000) darkRoom = true;
   reconcileUnreachableNight(now);
   if (!PREVIEW && idleDue() && !navQueue.some((r) => r.kind === 'home')) {
     if (curPage === homeIndex()) { closeSheet(); closeOverview(); lastNav = Date.now(); } // only a sheet to close
@@ -2509,7 +2870,7 @@ export function tick() {
   applyBurnIn();
   document.body.classList.toggle('controls-top', cfg.display?.controlsTop === true);
   applyPageBar();
-  if (!nightOn) emit('tick');
+  if (!nightOn) { emit('tick'); updatePhotoBg(); }
   setTimeout(tick, 1000 - (Date.now() % 1000) + 5);
 }
 
@@ -2712,8 +3073,9 @@ export function applyState(s, replayGen = null) {
   // they go through evOffer like live ones: while a replay is armed the queue merges them before dispatch
   if (fresh || replayGen === evGen) for (const e of s.events || []) evOffer(e);
   if (!fresh) return replayGen === evGen;
+  const shownMedia = effectiveMedia(s.media); // s.media stays the agent's own reading (see above)
   D.state = s;
-  media = mediaFrom(media, s.media);
+  media = mediaFrom(media, shownMedia);
   setOnline(true);
   if (s.cfgVersion !== undefined && cfgVersion !== null && s.cfgVersion !== cfgVersion) loadConfig();
   if (s.pushVersion !== undefined && s.pushVersion !== pushVersion) loadPush();
@@ -2777,9 +3139,13 @@ export const idle = () => appPaused || document.hidden;
 window.onAppPause = (paused) => {
   const was = idle();
   appPaused = !!paused;
+  if (appPaused) clearActiveInput();
   if (was && !idle()) wokeUp();
 };
-document.addEventListener('visibilitychange', () => { if (!document.hidden && !appPaused) wokeUp(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) clearActiveInput();
+  else if (!appPaused) wokeUp();
+});
 // what the paused panel skipped is fetched at once, not at the next interval
 function wokeUp() {
   if (!online) return;
@@ -2844,6 +3210,9 @@ document.addEventListener('visibilitychange', () => {
     $('nClock').textContent = fmtNightClock(new Date());
   }
 });
+// the phone's song at once: with the computer off no state frame comes to ask for it, and the push from onResume runs before this
+// page has loaded
+window.onPhoneMedia(bridge?.phoneMedia?.() ?? 'null');
 poll();
 
 if (PREVIEW) {

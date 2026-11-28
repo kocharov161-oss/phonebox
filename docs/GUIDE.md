@@ -28,9 +28,16 @@ Open **Settings → General → Control Deck** to define computer-side bindings 
 matching widgets in Pages. Executable shortcuts and macros are configured in Shortcuts first; phone requests contain
 only configured IDs. PC audio listening and hold-to-confirm power buttons require separate desktop opt-ins.
 
+The audio device list, microphone controls, per-application volume, balance and switching the default device use
+Windows Core Audio, so for now they work only on Windows; on Linux and macOS the deck controls the system output's
+volume and mute and the media player, and those widgets say "only on Windows for now".
+
 **Emergency mute** mutes the computer's outputs and microphones. **Mics off, camera off** mutes only the microphones
 and stops the OBS virtual camera; the speakers stay as they are. It needs OBS connected for the camera part, and tells
-you on the phone when the camera could not be turned off. A physical webcam is not turned off.
+you on the phone when the camera could not be turned off. A physical webcam is not turned off. After either one, an
+**Unmute microphones** button appears on the widget: it turns back on only the microphones that were on before the
+mute, so a microphone you keep muted stays muted, and the speakers are left as they are. Changing a microphone's mute
+by hand takes it off that list, and the list is forgotten when the agent restarts.
 
 Spotify queue, library and playlist controls need a Spotify Developer Client ID and a connection through the
 settings screen. OBS needs obs-websocket and widget control permission. Application routing uses an installed
@@ -45,7 +52,7 @@ Every page is a 12 × 6 grid. Start a page from one of the 30 templates (or from
 |---|---|
 | **Home** — clock, weather, now playing, CPU / GPU / RAM / network tiles | **Dashboard** — gauges, clock, media and a few shortcut keys |
 | <img src="screenshots/home.png" alt="Home"> | <img src="screenshots/dashboard.png" alt="Dashboard"> |
-| **AI quotas** — Claude, Codex and Grok limits, reset times, "at this pace: full in 1 d 5 h" | **Sessions** — Claude Code / Codex / Grok / Cursor / OpenCode / Antigravity sessions and GitHub |
+| **AI quotas** — Claude, Codex and Grok limits, reset times, "at this pace: full in 1 d 5 h" | **Sessions** — Claude Code / Codex / Grok / Cursor / OpenCode / Antigravity / Pi sessions and GitHub |
 | <img src="screenshots/ai.png" alt="AI quotas"> | <img src="screenshots/work.png" alt="Sessions"> |
 | **System** — CPU, GPU, memory, disks, network and ping charts | **Processes** — heaviest apps; tap one to end an instance or all of them |
 | <img src="screenshots/system.png" alt="System"> | <img src="screenshots/procs-sheet.png" alt="Processes"> |
@@ -78,12 +85,12 @@ screen on (unless [power standby](#power-standby) is on).
 
 | Category | Widgets |
 |---|---|
-| **Time** | Clock (with status line and weather) · Analog clock (any time zone) · **Word clock** · World clocks · Calendar · **Next up** · Time progress (day / week / month / year) · Countdown · Pomodoro · Quick timer · Stopwatch |
+| **Time** | Clock (with status line and weather) · Analog clock (any time zone) · **Word clock** · World clocks · Calendar · **Next up** · Time progress (day / week / month / year) · Countdown · Pomodoro · **Focus history** · Quick timer · Stopwatch |
 | **Weather & sky** | Weather · Forecast (hourly / 7 days) · Sun & moon (daylight left, UV, moon phase) · **Moon** · Air quality (European AQI, PM2.5, PM10, O₃, NO₂) |
 | **Computer** | **Rules** (which hold, pause) · **Battery care** · On air (microphone / camera / OBS) · OBS Studio (live, recording, scenes) · **Dictation** (speak on the phone, typed on the PC; the app asks for the microphone on first use) · **App console** (Windows: keys and a dial for the app in front, set per app in Settings › General; use the focused app's process name from Task Manager's Details tab; packaged Store apps can all show up as `ApplicationFrameHost` and terminal tabs as `WindowsTerminal`, so a profile for those names covers all of them) · **Steam library** (installed games with covers, most recently played first; starting a game only when the widget allows it) · Device batteries (headphones, mice, keyboards) · Docker / Podman (containers, start / stop) · Metric tile · Gauge · Chart · GPU details · Memory & disks · Top processes · Processes · Now playing · Radio · Volume · **Spectrum bars** (Windows: a live spectrum of what the PC is playing, like the classic LED bar visualizers) · Shortcut grid · Big button (optionally filled with the shortcut's uploaded picture) · **Command** (PowerShell / bash / zsh output, refreshed every N seconds) · **Trackpad** (control PC cursor, tap to click, hold to drag, scroll) |
-| **AI & code** | AI quotas · Quota ring · AI sessions (Claude Code, Codex, Cursor, OpenCode, Antigravity) · GitHub |
+| **AI & code** | AI quotas · Quota ring · AI sessions (Claude Code, Codex, Cursor, OpenCode, Antigravity, Pi) · GitHub |
 | **Personal** | **Agenda** (Google / Outlook / iCloud calendars) · Note (edit it from the phone) · Checklist (resets daily) · Counter · Breathe · Quote · Title · Phone battery · **Computers** (switch between paired computers) · **Photo frame** (a slideshow from a photo folder on the PC or an Immich album) |
-| **Web & data** | **Custom HTML** (your own widget, sandboxed) · **Home Assistant** (entities with their own name and icon, tap to switch) · **Pushed value** · **Notifications** (both fed by [webhooks](#webhooks)) · **News feeds** (RSS and Atom feeds with categories, OPML/bulk import, and category filtering; with its "Open articles on the PC" option, a tap opens the article on the PC) · Hacker News · Exchange rates (ECB) · Crypto prices · Image / webcam · **Camera** (a live picture from an IP camera over RTSP, pulled by ffmpeg on the PC) |
+| **Web & data** | **Custom HTML** (your own widget, sandboxed, or a web page by its address on Android 7 or later) · **Home Assistant** (entities with their own name and icon, tap to switch) · **Home Assistant dashboard** (a dashboard as it is, see [HOME-ASSISTANT.md](HOME-ASSISTANT.md)) · **Pushed value** · **Notifications** (both fed by [webhooks](#webhooks)) · **News feeds** (RSS and Atom feeds with categories, OPML/bulk import, and category filtering; with its "Open articles on the PC" option, a tap opens the article on the PC) · Hacker News · Exchange rates (ECB) · Crypto prices · Image / webcam · **Camera** (a live picture from an IP camera over RTSP, pulled by ffmpeg on the PC) |
 
 Widgets scale to the size you give them. Weather, air quality, rates, crypto and Hacker News come straight from free
 public APIs ([Open-Meteo](https://open-meteo.com), [Frankfurter](https://frankfurter.dev), [CoinGecko](https://www.coingecko.com),
@@ -193,6 +200,66 @@ failures retain the last measurements with an error.
 Tap an AI session to see its model, timing and token details. Token counters describe the local session rather than
 the account allowance. Prompt/response text and tool arguments are not included in this panel data.
 
+**Custom HTML** runs your own HTML, CSS and JavaScript in a sandbox. It cannot reach the panel, the agent or the
+phone; it gets their data through `window.phonebox`: `phonebox.on('state' | 'push' | 'weather' | 'work' | 'quotas', fn)`
+calls `fn` with each update (and `phonebox.data` holds the latest), `phonebox.goto('page')` switches the page,
+`phonebox.run('shortcut-id')` runs a shortcut, and `phonebox.run('shortcut-id', 37)` sends it a number, for a key
+that takes one ([Numbers for a shortcut](#numbers-for-a-shortcut)).
+
+### Numbers for a shortcut
+
+A seek bar, a volume slider or a page number needs a number, not just a tap. Give a shortcut a range in its settings
+(**Shortcuts** › *Takes a number from a Custom HTML page or a script*). It is saved in `config.json` like this, with
+0, 100 and 1 when a field is left out:
+
+```json
+{ "id": "seek", "label": "Seek", "cmd": "/usr/local/bin/seek-video", "args": "--percent {value}",
+  "value": { "min": 0, "max": 100, "step": 0.5 } }
+```
+
+**A seek bar** in a Custom HTML widget then needs one key instead of one per position:
+
+```html
+<input id="bar" type="range" min="0" max="100" step="0.5" value="0" style="width:96%">
+<script>
+  bar.addEventListener('input', () => phonebox.run('seek', Number(bar.value)));
+</script>
+```
+
+From a script or another program on the computer, the same run is `POST /api/run/seek?value=37`
+(`curl -X POST "http://127.0.0.1:8765/api/run/seek?value=37"`). What happens with the number:
+
+- **Checked on the computer.** The agent takes only a plain number: digits with an optional `-` and decimal part (up
+  to 12 decimals), no `+`, exponent, spaces or thousands separators. It must be from the lowest to the highest
+  number, on a step counted from the lowest one (with `min: 1, step: 2`: 1, 3, 5…). A range keeps to
+  ±1,000,000,000,000 and 6 decimals, with a step of at least 0.000001.
+- **Written by the agent.** It writes the number itself, with a dot for decimals on every computer and whole numbers
+  without one (`37.50` becomes `37.5`, `40.0` becomes `40`), so only digits, a minus sign and a dot reach the command.
+- **Its own argument.** A key with a range that names a program starts it directly, without the shell, with each
+  argument passed on its own. The program is found by its path (a relative one from the key's working folder) or on
+  the `PATH`; a bare name is looked up on the `PATH` only, not in the working folder. On Windows it is an `.exe` or
+  `.com`. The number goes in place of each `{value}` in the arguments, or else at the end as one more argument.
+  `{value}` must be an unquoted argument of its own, with a space or a tab between it and the next argument; it may
+  start or end the arguments: `--percent {value}` works, while `--percent={value}` and `"at {value}"` are refused.
+- **An address.** An address (`https:`, `shell:`, `ms-settings:`, a custom scheme…) opens through the system, which
+  passes no arguments on, so it takes the number only in place of `{value}` in the address itself:
+  `"cmd": "https://example.org/watch?t={value}"`. A key with a range whose command is neither a program found on the
+  computer nor an address (a document, a folder, a `file:` address, a macOS `.app` bundle) refuses a number. To send
+  one to an app, name a program or script that passes it on in the way the app understands (its command-line tool,
+  or a script that controls it).
+- **Refused with a reason.** A key without a range, an on / off key, a long press and the built-in keys (keys, text,
+  macros, lock…) refuse a number with a 400, and the panel shows *The PC refused this number*. Run without a number
+  (a tap on the key, a rule, a macro step), the key leaves `{value}` out and adds nothing.
+- **At most 4 a second.** Each run can start a program, so a key takes at most 4 numbers a second; more answer 429.
+  The page sends a dragged slider's newest number at most every 300 ms per key, and the last one when the slider
+  stops. The panel sends one at a time per key, in order and at most every 300 ms even when several widgets drive
+  the same key, and drops a number asked for before one it already sent. A number refused as too fast (another page or script used
+  that key's 4 a second) is tried once more a second later, unless a newer one went out; refused again, the panel
+  shows *The PC refused this number*.
+
+A negative range gives arguments such as `-5`, which some programs read as an option: use a range from 0 when the
+program would.
+
 ## Synced lyrics
 
 The **Synced lyrics** widget shows the words of the song playing on the computer, the sung line lit and kept in the
@@ -222,7 +289,12 @@ Double-click the tray icon on Windows (or open <http://127.0.0.1:8765>):
 - **Rules**: automations, see [Rules](#rules).
 - **Shortcuts**: add, edit, reorder and test keys (label, emoji, colour). A key runs a program, presses a key
   combination (`ctrl+shift+m`), types text or runs a macro (keys, text, waits, other shortcuts); on / off keys show
-  their state on the phone (mute does by itself, others from a pushed value).
+  their state on the phone (mute does by itself, others from a pushed value). For a pushed value, `layout` is on
+  unless it is empty, `0`, `false`, `off` or `no`; `layout=RU` is on while it is `RU`, so one value pushed to
+  `/api/push/layout` can light one of several keys (one per keyboard layout, say).
+  A key that runs a program or opens an address can also **take a number** (a seek position, a volume, a page): tick
+  *Takes a number from a Custom HTML page or a script* and give the lowest and highest number and the step. See
+  [Numbers for a shortcut](#numbers-for-a-shortcut).
 - **Webhooks**: the webhook key, copy-paste examples, test buttons and the values pushed so far.
 - **General**: weather location search, the temperature unit (°C or °F) and the forecast model; calendars (ICS links from Google, Outlook or iCloud), Home Assistant and OBS
   connections; night mode; theme and accent colour, orientation (landscape, portrait or follow the phone), clock seconds,
@@ -379,6 +451,12 @@ Share what you copy between the Mac and the phone. It starts with the clipboard.
   copy. If PhoneBox is denied, macOS gives it no text, nothing you copy reaches the phone, and the Phone bridge card says
   so (the log gets one line too, without the text).
 - Needs macOS: on Windows and Linux the card is hidden and the agent answers the phone with 501.
+- **The phone's music in Now playing (Android):** on the Phone bridge screen turn on **Show the phone's music in Now
+  playing**. It is off by default and needs the app's **Notification access** (it reads the phone's media sessions, not
+  your notifications). The widget then shows what the phone plays while the computer plays nothing, and its buttons
+  (previous, play/pause, next, seek, volume) control that app on the phone. When the phone has a song a small
+  computer | phone switch sits top right of the widget to pick which side to follow. The song stays on the phone: it is
+  not sent to the computer and Custom HTML widgets never see it. It also works while the computer is off.
 
 ## AI agent permission prompts
 
@@ -398,7 +476,9 @@ When Claude Code asks for permission (run a command, edit a file, use an MCP too
 project, tool and the command or file — with **Allow** and **Deny**. Turn it on in **Settings › General › Claude Code
 permission prompts** and press *Install hook*: PhoneBox adds a `PermissionRequest` hook to `~/.claude/settings.json`
 (and keeps a backup next to it as `settings.json.phonebox.bak`). If the phone is not connected or nobody answers in
-time, the hook returns no decision and Claude Code asks in the terminal as usual. Optionally only when you have been
+time, the hook returns no decision and Claude Code asks in the terminal as usual. Answering in Claude Code's own
+window removes the card from the phone too: *Install hook* also adds short `PostToolUse`, `Stop` and
+`UserPromptSubmit` hooks that tell PhoneBox Claude Code went on, and *Remove hook* takes them out again. Optionally only when you have been
 away from the keyboard for a minute. Each hook (Claude Code, Codex and Cursor) keeps the seconds to answer it was
 installed with. A shorter time applies to the phone card at once; for a longer one, remove the hook and install it
 again, or the hook gives up before the phone does. To have a reinstalled Cursor hook cover WSL as well, turn on **Also
@@ -463,6 +543,18 @@ Antigravity sessions (opt-in: **Settings › General › Antigravity sessions**,
 Antigravity IDE and CLI chats with their model, tool and token metadata (prompts, replies and tool arguments are never
 retained or sent). Chat titles reach the phone only when **Show Antigravity chat titles on the phone** is also on.
 
+Pi sessions (opt-in: **Settings › General › Pi sessions**, off by default) show recent local [Pi](https://github.com/earendil-works/pi)
+agent sessions from `~/.pi/agent/sessions` (or `$PI_CODING_AGENT_DIR/sessions`; a leading `~` there is expanded the
+way Pi expands it), with the model, thinking level, token counters, the current context size and the last tool
+(prompts, replies and tool arguments are never retained or sent). A session reads as working while its last record is a
+prompt, a tool result, or an assistant reply that carries a tool call, and as finished when the turn ended with a stop,
+an abort, or an error — the usual buzz and "session finished" toast apply. A failure is reported at once; when Pi
+retries it, the recovery it writes to the same file puts the session back to working, and the retried reply ends it. A
+turn that writes nothing for half an hour settles as idle with no outcome, so a session Pi was killed in neither reads
+"working" for hours nor claims a finish. The context window comes from Pi's cached model store, the file next to the
+sessions folder, so a built-in model that Pi has not cached shows the context size alone. Session titles reach the
+phone only when **Show Pi session titles on the phone** is also on; with it off no title is read at all.
+
 OpenCode's agent questions work the same way: when the agent asks "route A, B or C, or type your own", the phone
 shows the choices as buttons (and a text field when a custom answer is allowed) and sends the pick back. Questions
 without tappable answers, and Claude Code's own questions, are shown for information only — they are answered at
@@ -481,6 +573,7 @@ curl -X POST http://127.0.0.1:8765/api/notify -H "Content-Type: application/json
      -d '{"title":"Deploy","text":"Production is live","level":"ok","page":"feeds"}' # toast + vibration (+ switch page)
 curl -X POST http://127.0.0.1:8765/api/goto/music                                     # switch the phone to a page (id or number)
 curl -X POST "http://127.0.0.1:8765/api/goto/music?countdown=0"                        # …without the on-screen countdown
+curl -X POST http://127.0.0.1:8765/api/goto/next                                       # one page forward (or /api/goto/prev back)
 curl -X POST http://127.0.0.1:8765/api/refresh                                        # refresh quotas/GitHub and the panel now (?reload=1 reloads it)
 ```
 
@@ -516,6 +609,8 @@ To show whether a GitHub Copilot CLI session is working or waiting for you (also
 | a calendar event is on (optionally by title) | |
 | OBS is recording or streaming | |
 | the CPU stays above a percentage for 15 s | |
+| the CPU temperature stays at or above a limit (85 °C by default) for 15 s, read from the hardware sensors; no reading, no trigger | |
+| the phone's battery temperature is at or above a limit (40 °C by default), from the battery report the Android app sends every 30 s; a report older than 3 minutes no longer counts. The iOS app sends no battery report, so this never fires for an iOS panel | |
 | you have been away from the keyboard for N minutes | |
 | it is between two times (`22:00-07:00`) | |
 | a pushed value is on, or above / at least / below / at most / equal to a value (a webhook from Home Assistant, a doorbell…) | run a shortcut |
@@ -555,7 +650,8 @@ switchable ports). The panel keeps running over Wi-Fi while the USB power is off
   `Origin` (CSRF) are rejected; only the settings page itself is accepted from browsers.
 - The optional Wi-Fi port (8766) only serves the panel API, only over TLS pinned to the paired certificate, and only
   with the paired key. Settings, shortcut tests and pairing stay local. **New key** in the settings unpairs all phones.
-- The phone only ever sends a shortcut **id**; commands are defined on the PC. Command widgets work the same way:
+- The phone only ever sends a shortcut **id** (and, for a key that takes one, a number the agent checks and writes
+  out itself); commands are defined on the PC. Command widgets work the same way:
   the phone asks for a widget's output and never sees the command.
 - `config.json` (with the Wi-Fi, webhook and Home Assistant keys), its backup and the pushed data are readable only by
   your user on macOS and Linux (0600); on Windows they live in your profile folder.
@@ -588,7 +684,11 @@ switchable ports). The panel keeps running over Wi-Fi while the USB power is off
   only the session's folder, title, model, token counters, times and outcome are read, never prompts, replies or tool
   arguments. Cursor sessions (opt-in in **Settings › General › Cursor sessions**) come from recent agent transcripts
   under `~/.cursor/projects/*/agent-transcripts`. Only the last message's role is kept; chat text is never shown,
-  stored or sent. Project names use the folder basename from Cursor's `workspaceStorage`.
+  stored or sent. Project names use the folder basename from Cursor's `workspaceStorage`. Pi sessions (opt-in in
+  **Settings › General › Pi sessions**) come from recent `*.jsonl` files under `~/.pi/agent/sessions` (or
+  `$PI_CODING_AGENT_DIR/sessions`); only the
+  working directory, session id, model, thinking level, token counters, stop reasons, tool names and times are kept,
+  never prompts, replies or tool arguments.
 - **Claude Code and Cursor inside WSL** (Windows, opt-in): **Also watch Claude Code in WSL** (Settings › General, next to the Claude Code options)
   and **Also watch Cursor in WSL** (Settings › General › Cursor sessions) read the same files in the running distros'
   default users' homes, through `\\wsl.localhost\<distro>`, like OpenCode in WSL: only distros that are already
