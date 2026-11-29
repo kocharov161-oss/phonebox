@@ -351,7 +351,20 @@ export function createIcc(root, {api, icon, bridge}) {
     home.onchange=()=>{
       localStorage.setItem('icc-home-option',String(home.checked));bridge?.setHomeScreen(home.checked);
     };
+    const orientation=el('select','icc-select');
+    orientation.setAttribute('aria-label','Ориентация');
+    for(const [key,label] of [['auto','Автоматически'],['portrait','Вертикально'],['landscape','Горизонтально']]) {
+      const option=el('option','',label);option.value=key;orientation.append(option);
+    }
+    orientation.value=localStorage.getItem('icc-orientation')||'auto';
+    orientation.onchange=()=>{
+      localStorage.setItem('icc-orientation',orientation.value);
+      bridge?.setOrientation(orientation.value);
+      settingsDialog.close();
+    };
     settingsDialog.replaceChildren(el('h2','','Стационарный экран'),
+      element('label','icc-setting',el('span','','Ориентация'),orientation),
+      row('Аккумулятор',phoneBattery.textContent||'Нет данных'),
       element('label','icc-setting',home,el('span','','Предлагать PhoneBox как домашний экран')),
       empty('Для запуска после загрузки выберите PhoneBox домашним экраном в Android. Яркость и ночной режим контролирует PhoneBox.'),
       makeButton('Закрыть',()=>settingsDialog.close(),'icc-text-button'));
@@ -372,7 +385,7 @@ export function createIcc(root, {api, icon, bridge}) {
       if(!value || !Array.isArray(value.nodes) || version===lastData) return;
       dashboard=value; lastData=version;
       root.hidden=false; document.body.classList.add('icc-active');
-      bridge?.setOrientation('auto');
+      bridge?.setOrientation(localStorage.getItem('icc-orientation')||'auto');
       bridge?.setHomeScreen(localStorage.getItem('icc-home-option')==='true');
       updateBattery();render();
     },

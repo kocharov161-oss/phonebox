@@ -2922,7 +2922,7 @@ export function applyDisplay() {
   try { bridge.setLanguage?.(I18n?.getPref() || 'auto'); } catch (_) {}
   try { bridge.setVolumeKeys && bridge.setVolumeKeys(d.volumeKeys !== false); } catch (_) {}
   try { bridge.setPinned && bridge.setPinned(d.pin === true); } catch (_) {}
-  try { bridge.setOrientation && bridge.setOrientation(document.body.classList.contains('icc-active') ? 'auto'
+  try { bridge.setOrientation && bridge.setOrientation(document.body.classList.contains('icc-active') ? localStorage.getItem('icc-orientation') || 'auto'
     : ['portrait', 'auto'].includes(d.orientation) ? d.orientation : 'landscape'); } catch (_) {}
   try { bridge.setHomeScreen && bridge.setHomeScreen(remotePanel() && localStorage.getItem('icc-home-option') !== null
     ? localStorage.getItem('icc-home-option') === 'true' : d.homeScreen === true); } catch (_) {}
