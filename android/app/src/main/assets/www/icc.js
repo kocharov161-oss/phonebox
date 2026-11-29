@@ -43,7 +43,7 @@ export function createIcc(root, {api, icon, bridge}) {
   const glyph = name => {
     const span = el('span','icc-glyph');
     span.setAttribute('aria-hidden','true');
-    span.innerHTML = icon(name);
+    span.append(icon(name));
     return span;
   };
   const makeButton = (name, onClick, cls='', symbol='') => {
@@ -70,6 +70,7 @@ export function createIcc(root, {api, icon, bridge}) {
   indicator.setAttribute('role','status');
   const phoneBattery = el('span','icc-battery');
   const settings = makeButton('Экран',showSettings,'icc-screen','settings');
+  settings.setAttribute('aria-label','Экран');
   const header = element('header','icc-header',
     element('div','icc-brand',element('span','icc-logo',glyph('layers')),
       element('div','',el('strong','','ICC'),el('span','','Infrastructure Control Center'))),
@@ -349,7 +350,8 @@ export function createIcc(root, {api, icon, bridge}) {
     const home=el('input');
     home.type='checkbox';home.checked=localStorage.getItem('icc-home-option')==='true';
     home.onchange=()=>{
-      localStorage.setItem('icc-home-option',String(home.checked));bridge?.setHomeScreen(home.checked);
+      localStorage.setItem('icc-home-option',String(home.checked));
+      try { bridge?.setHomeScreen?.(home.checked); } catch (_) {}
     };
     const orientation=el('select','icc-select');
     orientation.setAttribute('aria-label','Ориентация');
@@ -359,7 +361,7 @@ export function createIcc(root, {api, icon, bridge}) {
     orientation.value=localStorage.getItem('icc-orientation')||'auto';
     orientation.onchange=()=>{
       localStorage.setItem('icc-orientation',orientation.value);
-      bridge?.setOrientation(orientation.value);
+      bridge?.setOrientation?.(orientation.value);
       settingsDialog.close();
     };
     settingsDialog.replaceChildren(el('h2','','Стационарный экран'),
@@ -385,9 +387,11 @@ export function createIcc(root, {api, icon, bridge}) {
       if(!value || !Array.isArray(value.nodes) || version===lastData) return;
       dashboard=value; lastData=version;
       root.hidden=false; document.body.classList.add('icc-active');
-      bridge?.setOrientation(localStorage.getItem('icc-orientation')||'auto');
-      bridge?.setHomeScreen(localStorage.getItem('icc-home-option')==='true');
-      updateBattery();render();
+      render();
+      try { bridge?.setOrientation?.(localStorage.getItem('icc-orientation')||'auto'); } catch (_) {}
+      const homePref=localStorage.getItem('icc-home-option');
+      if(homePref!==null) try { bridge?.setHomeScreen?.(homePref==='true'); } catch (_) {}
+      updateBattery();
     },
     status(value) {
       const label=states[value]||states.reconnecting;
