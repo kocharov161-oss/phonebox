@@ -7,6 +7,7 @@ const categories = {
 const states = {
   queued: 'В очереди', running: 'Выполняется', succeeded: 'Результат получен', failed: 'Ошибка',
   interrupted: 'Выполнение прервано',
+  'awaiting-confirmation': 'Подтвердите на телефоне',
   'awaiting-approval': 'Ожидает подтверждения владельца', expired: 'Срок запроса истёк', issued: 'Команда принята',
 };
 
@@ -16,12 +17,19 @@ const errorLabels = {
   'result-too-large': 'Ответ превышает допустимый объём',
   'authorization-expired': 'Допуск отозван или истёк', 'reboot-unverified': 'Загрузка после команды не подтверждена',
   'owner-execution-failed': 'Исполнение или его результат не подтверждены',
+  'permit-already-consumed': 'Допуск уже использован',
+  'target-refused': 'Целевой узел отклонил допуск',
+  'target-operation-unverified': 'Результат не подтверждён на узле',
+  'target-busy': 'На целевом узле уже выполняется операция',
+  'backup-busy': 'Штатное или ручное резервное копирование уже выполняется',
+  'outcome-unknown': 'Результат неизвестен. Сверьте состояние узла перед новой заявкой',
 };
 
 const labels = {
   observed: 'Время наблюдения', status: 'Статус', http: 'HTTP', latency: 'Время ответа',
   cpu: 'CPU', memory: 'Всего RAM', available: 'Доступно RAM', uptime: 'Аптайм',
   collectionSeconds: 'Длительность опроса', snapshot: 'Последний снимок', readable: 'Репозиторий',
+  snapshotId: 'Идентификатор снимка', destination: 'Цель проверки',
   interface: 'Интерфейс маршрута', routeType: 'Тип маршрута', tls: 'Проверка TLS', tcp: 'Проверка TCP',
   load1: 'Нагрузка за минуту', total: 'Обновления по индексам', metadataAt: 'Дата индексов APT',
 };
@@ -48,11 +56,13 @@ export function nativeIccTransport(bridge) {
       const timer = setTimeout(() => complete(503, ''), 18_000);
       calls.set(callback, complete);
       try {
-        if (!bridge.iccRequest(callback, item?.id || '', item?.target || '', item?.code || '')) complete(503, '');
+        const call = item?.confirm ? bridge.iccConfirm : bridge.iccRequest;
+        if (!call?.(callback, item?.id || '', item?.target || '', item?.code || '')) complete(503, '');
       } catch (_) { complete(503, ''); }
     });
   }
-  return { list: () => send(null), request: send, enroll: () => bridge.iccEnrollment(), unlock: () => bridge.iccUnlock() };
+  return { list: () => send(null), request: send, canConfirm: !!bridge.iccConfirm,
+    enroll: () => bridge.iccEnrollment(), unlock: () => bridge.iccUnlock() };
 }
 
 export function createIccControl({ el, element, group, row, empty, makeButton, targets, transport }) {
@@ -75,6 +85,7 @@ export function createIccControl({ el, element, group, row, empty, makeButton, t
   let submitting = false;
   let credentialPending = false;
   let refreshAfterCredential = false;
+  let criticalReview = null;
 
   function resultView(record) {
     const result = record.result;
@@ -124,12 +135,14 @@ export function createIccControl({ el, element, group, row, empty, makeButton, t
     }
     chooser.value = selected;
     chooser.onchange = () => { selected = chooser.value; render(); };
-    const actions = operations.filter(op => op.target === selected && ['read', 'change', 'critical'].includes(op.risk));
+    const actions = operations.filter(op => op.target === selected && ['read', 'change', 'critical'].includes(op.risk)
+      && (!op.confirmation || transport.canConfirm));
     const actionRows = actions.map(op => {
       const run = makeButton(op.risk === 'read' ? 'Выполнить' : 'Запросить', () => submit({ target: op.target, code: op.code,
         id: Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join(''),
       }), 'icc-control-run');
-      run.disabled = refreshing || !!pending || entries.some(item => item.target === selected && busy(item.state));
+      run.disabled = refreshing || !!pending || entries.some(item => item.target === selected
+        && (busy(item.state) || op.confirmation && ['awaiting-confirmation', 'awaiting-approval'].includes(item.state)));
       run.setAttribute('aria-label', op.name);
       return element('div', 'icc-control-action', element('div', '', el('strong', '', op.name),
         el('small', '', [categories[op.category] || op.category, op.risk === 'critical' ? 'Критическое действие' :
@@ -139,12 +152,27 @@ export function createIccControl({ el, element, group, row, empty, makeButton, t
     const history = entries.map(record => {
       const details = el('details', 'icc-control-record');
       details.dataset.operation = record.id;
-      details.open = openEntries.has(record.id);
+      details.open = openEntries.has(record.id) || record.state === 'awaiting-confirmation';
       details.append(element('summary', '', element('span', '', el('strong', '', record.name),
         el('small', '', `${byId.get(record.target)?.name || record.target} · ${date(record.created)}`)),
         el('span', '', states[record.state] || record.state)),
       row('Продолжительность', Number.isFinite(record.duration) ? `${number(record.duration)} с` : '—'));
       if (record.state === 'awaiting-approval') details.append(row('Номер заявки', record.id));
+      const scope = record.state === 'awaiting-confirmation' && actions.find(op => op.confirmation
+        && op.target === record.target && op.code === record.code);
+      if (scope) {
+        details.append(row('Целевой узел', byId.get(record.target)?.name || record.target),
+          row('Ресурс', scope.resource), row('Допуск действует до', date(scope.deadline)));
+        const reviewed = scope.risk !== 'critical' || criticalReview === record.id;
+        const confirm = makeButton(reviewed ? (scope.risk === 'critical' ? 'Подтвердить критическое действие' : 'Подтвердить действие')
+          : 'Проверить критическое действие', () => {
+          if (!reviewed) { criticalReview = record.id; render(); return; }
+          criticalReview = null;
+          submit({ id: record.id, target: record.target, code: record.code, confirm: true });
+        }, 'icc-control-run');
+        confirm.disabled = !!pending || refreshing || Date.now() >= scope.deadline * 1000;
+        details.append(confirm);
+      }
       if (record.error) details.append(row('Ошибка', errorLabels[record.error] || 'Ошибка исполнения', 'bad'));
       const result = resultView(record);
       if (result) details.append(result);
@@ -193,7 +221,8 @@ export function createIccControl({ el, element, group, row, empty, makeButton, t
       operations = frame.operations;
       entries = frame.entries;
       loaded = true;
-      if (pending && entries.some(entry => entry.id === pending.id)) pending = null;
+      if (pending && entries.some(entry => entry.id === pending.id
+          && (!pending.confirm || entry.state !== 'awaiting-confirmation'))) pending = null;
       message = pending ? 'Ответ не получен. Повтор использует тот же идентификатор.' : '';
     } catch (error) {
       if (revision === viewedRevision) {
@@ -213,7 +242,7 @@ export function createIccControl({ el, element, group, row, empty, makeButton, t
     revision++;
     pending = request;
     submitting = true;
-    message = 'Отправляется запрос';
+    message = request.confirm ? 'Отправляется подтверждение' : 'Отправляется запрос';
     render();
     try {
       const record = await transport.request(request);
@@ -221,8 +250,11 @@ export function createIccControl({ el, element, group, row, empty, makeButton, t
       pending = null;
       message = '';
     } catch (error) {
-      if ([401, 403, 412].includes(error.status)) {
+      if ([401, 412].includes(error.status)) {
         clearAccess(error.status);
+      } else if (error.status === 403) {
+        pending = null;
+        message = 'Сервер отклонил действие. Проверьте срок допуска и обновите каталог.';
       } else if (error.status === 409 || error.status === 422) {
         pending = null;
         message = error.status === 409 ? 'Узел занят другой операцией' : 'Операция отклонена';

@@ -953,15 +953,23 @@ class MainActivity : Activity(), SensorEventListener {
         }
 
         @JavascriptInterface
-        fun iccRequest(key: String, callback: Int, id: String, target: String, action: String): Boolean {
+        fun iccRequest(key: String, callback: Int, id: String, target: String, action: String): Boolean =
+            iccExchange(key, callback, id, target, action, confirm = false)
+
+        @JavascriptInterface
+        fun iccConfirm(key: String, callback: Int, id: String, target: String, action: String): Boolean =
+            iccExchange(key, callback, id, target, action, confirm = true)
+
+        private fun iccExchange(key: String, callback: Int, id: String, target: String, action: String, confirm: Boolean): Boolean {
             if (!ok(key) || !BuildConfig.REMOTE_VARIANT || Build.VERSION.SDK_INT < Build.VERSION_CODES.R || callback <= 0)
                 return false
             val catalog = id.isEmpty() && target.isEmpty() && action.isEmpty()
             val label = Regex("[a-z0-9][a-z0-9-]{0,63}")
-            if (!catalog && (!id.matches(Regex("[a-f0-9]{32}")) || !target.matches(label) || !action.matches(label)))
+            if (catalog && confirm || !catalog && (!id.matches(Regex("[a-f0-9]{32}")) || !target.matches(label) || !action.matches(label)))
                 return false
             if (!iccRequestRunning.compareAndSet(false, true)) return false
             val body = if (catalog) null else JSONObject().put("id", id).put("target", target).put("code", action)
+                .apply { if (confirm) put("confirm", true) }
                 .toString().toByteArray(Charsets.UTF_8)
             Thread({
                 val response = try {

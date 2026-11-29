@@ -89,7 +89,8 @@ internal sealed class IccOperator(string keysDirectory, string socketPath)
             using var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
             await socket.ConnectAsync(new UnixDomainSocketEndPoint(socketPath), ct);
             await using var stream = new NetworkStream(socket);
-            var request = JsonSerializer.SerializeToUtf8Bytes(new { device, method, request = payload?.RootElement });
+            var confirmation = ctx.Request.Headers["X-ICC-Features"].ToString() == "confirm-v1";
+            var request = JsonSerializer.SerializeToUtf8Bytes(new { device, method, request = payload?.RootElement, confirmation });
             await stream.WriteAsync(request, ct);
             socket.Shutdown(SocketShutdown.Send);
             using var reply = new MemoryStream();

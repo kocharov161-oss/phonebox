@@ -56,6 +56,7 @@ internal object IccOperatorKey {
         val reply = link.iccOperatorExchange(pc, method, false, request, mapOf(
             "X-ICC-Device" to device, "X-ICC-Nonce" to nonce,
             "X-ICC-Signature" to Base64.encodeToString(signature, Base64.NO_WRAP),
+            "X-ICC-Features" to "confirm-v1",
         ))
         return reply.body.use {
             val response = it.readNBytesCompat(512 * 1024).toString(Charsets.UTF_8)

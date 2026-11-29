@@ -8,6 +8,8 @@ import socketserver
 import struct
 
 from actions import action_available, action_catalog, registered
+from fleet_protocol import active_grant, operation as fleet_operation
+from fleet_reads import catalogue as fleet_read_catalogue
 from laboratory_pilot import operation as laboratory_operation
 from operations import OperationConflict, OperationForbidden, OperationJournal, OperationUnavailable, observation_catalog
 from probes import read_probe_catalog
@@ -18,22 +20,32 @@ def dispatch(journal, envelope, uid=None):
         if uid != 0:
             return 403, {}
         return owner_request(journal, envelope)
-    if not isinstance(envelope, dict) or set(envelope) != {"device", "method", "request"}:
+    fields = {"device", "method", "request"}
+    if not isinstance(envelope, dict) or not (set(envelope) == fields or set(envelope) == fields | {"confirmation"}):
         return 422, {}
+    supports_confirmation = envelope.get("confirmation") is True
     device = envelope["device"]
     if not isinstance(device, str) or not re.fullmatch(r"[a-f0-9]{64}", device):
         return 403, {}
     if envelope["method"] == "GET" and envelope["request"] is None:
         if not journal.is_authorized(device):
             return 403, {}
-        return 200, dict(operations=journal.catalog(device), entries=journal.recent(device))
+        operations = [op for op in journal.catalog(device) if supports_confirmation or not op.get("confirmation")]
+        return 200, dict(operations=operations, entries=journal.recent(device))
     if envelope["method"] != "POST":
         return 422, {}
     request = envelope["request"]
-    if not isinstance(request, dict) or set(request) != {"id", "target", "code"}:
+    fields = {"id", "target", "code"}
+    if not isinstance(request, dict) or not (set(request) == fields
+            or set(request) == fields | {"confirm"} and request.get("confirm") is True):
         return 422, {}
     try:
-        return 200, journal.request(device, request["id"], request["target"], request["code"])
+        args = (device, request["id"], request["target"], request["code"])
+        if "confirm" in request:
+            if not supports_confirmation:
+                return 422, {}
+            return 200, journal.confirm(*args)
+        return 200, journal.request(*args, supports_confirmation=supports_confirmation)
     except OperationConflict:
         return 409, {}
     except OperationForbidden:
@@ -85,17 +97,20 @@ def main():
     registry = Path("/etc/icc/registry.json")
     panel = Path("/run/icc-view/panel.json")
     catalogue = observation_catalog(registry, panel) + read_probe_catalog(registry, Path("/run/icc-journal/summary.json"))
+    catalogue += fleet_read_catalogue(registry)
     try:
         catalogue += action_catalog()
     except (OSError, ValueError, RuntimeError, KeyError, TypeError):
         print("ICC owner policy unavailable; read-only operations enabled", flush=True)
     def delegated():
-        operation = laboratory_operation()
+        grant = active_grant()
+        operation = fleet_operation(grant) if grant is not None else laboratory_operation()
         if operation is None:
             return None
         try:
             targets = json.loads(registry.read_bytes())["targets"]
-            if any(target.get("id") == operation.target and target.get("kind") == "ssh"
+            kinds = {"ssh", "local"} if grant is not None else {"ssh"}
+            if any(target.get("id") == operation.target and target.get("kind") in kinds
                    and target.get("lifecycle") == "active" for target in targets):
                 return operation
         except (OSError, ValueError, KeyError, AttributeError, TypeError):

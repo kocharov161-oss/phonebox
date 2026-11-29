@@ -39,6 +39,8 @@ class Operation:
     binding: str | None = None
     approved_actor: str | None = None
     deadline: int | None = None
+    confirmation: bool = False
+    resource: str | None = None
 
 
 class OperationJournal:
@@ -66,6 +68,9 @@ class OperationJournal:
                 CREATE INDEX IF NOT EXISTS operation_actor_time ON operation(actor, created DESC);
                 CREATE TABLE IF NOT EXISTS operation_approval (
                     id TEXT PRIMARY KEY, binding TEXT NOT NULL, approved REAL, deadline REAL
+                );
+                CREATE TABLE IF NOT EXISTS operation_confirmation (
+                    id TEXT PRIMARY KEY REFERENCES operation(id), confirmed REAL NOT NULL
                 );
                 """)
             db.execute("""
@@ -95,7 +100,8 @@ class OperationJournal:
             with self._connect() as db:
                 if not self._consumed(db, delegated.binding):
                     operations.append(delegated)
-        return [dict(target=op.target, code=op.code, name=op.name, category=op.category, risk=op.risk)
+        return [dict(target=op.target, code=op.code, name=op.name, category=op.category, risk=op.risk,
+                     **({"confirmation": True, "resource": op.resource, "deadline": op.deadline} if op.confirmation else {}))
                 for op in operations]
 
     def _lookup(self, target, code):
@@ -115,7 +121,7 @@ class OperationJournal:
         return db.execute("SELECT 1 FROM operation_approval WHERE binding=? AND approved IS NOT NULL LIMIT 1",
                           (binding,)).fetchone() is not None
 
-    def request(self, actor: str, request_id: str, target: str, code: str):
+    def request(self, actor: str, request_id: str, target: str, code: str, supports_confirmation=True):
         if not isinstance(request_id, str) or not REQUEST_ID.fullmatch(request_id) or any(
             not isinstance(value, str) or not ID.fullmatch(value) for value in (actor, target, code)
         ):
@@ -131,17 +137,18 @@ class OperationJournal:
                     raise OperationConflict("Request ID already in use")
                 return self._public(found)
             op = self._lookup(target, code)
-            if op is None:
+            if op is None or op.confirmation and not supports_confirmation:
                 raise OperationUnavailable("Unknown operation")
             if op.risk != "read":
                 now = time.time()
                 if not self._allowed_action(op, actor, now) or op.deadline is not None and self._consumed(db, op.binding):
                     raise OperationForbidden
-                if db.execute("SELECT COUNT(*) FROM operation WHERE state = 'awaiting-approval'").fetchone()[0] >= 12:
+                if db.execute("SELECT COUNT(*) FROM operation WHERE state IN ('awaiting-approval','awaiting-confirmation')").fetchone()[0] >= 12:
                     raise OperationConflict("Approval queue is full")
+                pending = "awaiting-confirmation" if op.confirmation else "awaiting-approval"
                 db.execute("""INSERT INTO operation (id, actor, target, code, name, state, created)
-                             VALUES (?, ?, ?, ?, ?, 'awaiting-approval', ?)""",
-                           (request_id, actor, target, code, op.name, now))
+                             VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                           (request_id, actor, target, code, op.name, pending, now))
                 db.execute("INSERT INTO operation_approval (id,binding,deadline) VALUES (?,?,?)", (request_id, op.binding, op.deadline))
                 return self._public(db.execute("SELECT * FROM operation WHERE id=?", (request_id,)).fetchone())
             if db.execute("SELECT COUNT(*) FROM operation WHERE state IN ('queued', 'running')").fetchone()[0] >= 8:
@@ -158,6 +165,32 @@ class OperationJournal:
         except RuntimeError:
             self._finish(request_id, "interrupted", None, "worker-unavailable")
         return self.get(actor, request_id)
+
+    def confirm(self, actor, request_id, target, code):
+        if not isinstance(request_id, str) or not REQUEST_ID.fullmatch(request_id) or any(
+            not isinstance(value, str) or not ID.fullmatch(value) for value in (actor, target, code)
+        ):
+            raise ValueError("Invalid confirmation identity")
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if not self.is_authorized(actor):
+                raise OperationForbidden
+            entry = db.execute("""SELECT operation.*,operation_approval.binding,operation_confirmation.confirmed
+                                  FROM operation JOIN operation_approval USING(id)
+                                  LEFT JOIN operation_confirmation USING(id) WHERE id=?""", (request_id,)).fetchone()
+            if entry is None or (entry["actor"], entry["target"], entry["code"]) != (actor, target, code):
+                raise OperationForbidden
+            if entry["confirmed"] is not None:
+                return self._public(entry)
+            op = self._lookup(target, code)
+            now = time.time()
+            if (op is None or not op.confirmation or entry["state"] != "awaiting-confirmation"
+                    or entry["binding"] != op.binding or not self._allowed_action(op, actor, now)
+                    or self._consumed(db, op.binding)):
+                raise OperationForbidden
+            db.execute("INSERT INTO operation_confirmation VALUES (?,?)", (request_id, now))
+            db.execute("UPDATE operation SET state='awaiting-approval' WHERE id=?", (request_id,))
+            return self._public(db.execute("SELECT * FROM operation WHERE id=?", (request_id,)).fetchone())
 
     def _perform(self, actor: str, request_id: str, op: Operation):
         with self._connect() as db:
@@ -197,7 +230,7 @@ class OperationJournal:
     def _expire_proposals(db):
         now = time.time()
         db.execute("""UPDATE operation SET state='expired', finished=?, error='authorization-expired'
-                      WHERE state='awaiting-approval' AND (created <= ? OR id IN
+                      WHERE state IN ('awaiting-approval','awaiting-confirmation') AND (created <= ? OR id IN
                          (SELECT id FROM operation_approval WHERE deadline <= ?))""", (now, now - APPROVAL_WINDOW, now))
         db.execute("""UPDATE operation SET state='interrupted',error='reboot-unverified'
                       WHERE state='issued' AND finished <= ?""", (now - APPROVAL_WINDOW,))
@@ -215,13 +248,16 @@ class OperationJournal:
             now = time.time()
             if not now < deadline or not self.is_authorized(actor) or not self._allowed_action(op, actor, now):
                 raise OperationForbidden
-            entry = db.execute("""SELECT operation.*, operation_approval.binding FROM operation
-                                  JOIN operation_approval USING(id) WHERE id=?""", (request_id,)).fetchone()
+            entry = db.execute("""SELECT operation.*,operation_approval.binding,operation_confirmation.confirmed
+                                  FROM operation JOIN operation_approval USING(id)
+                                  LEFT JOIN operation_confirmation USING(id) WHERE id=?""", (request_id,)).fetchone()
             if (entry is None or (entry["actor"], entry["target"], entry["code"], entry["binding"])
                     != (actor, target, code, binding) or not now < deadline <= entry["created"] + APPROVAL_WINDOW):
                 raise OperationForbidden
             if entry["state"] != "awaiting-approval" or op.deadline is not None and self._consumed(db, op.binding):
                 raise OperationConflict("Approval has already been handled")
+            if op.confirmation and not entry["created"] <= (entry["confirmed"] or 0) <= now:
+                raise OperationForbidden
             if db.execute("SELECT 1 FROM operation WHERE target=? AND state='issued' LIMIT 1", (target,)).fetchone():
                 raise OperationConflict("Reboot is not yet verified")
             try:
@@ -231,7 +267,7 @@ class OperationJournal:
             db.execute("UPDATE operation_approval SET approved=?, deadline=? WHERE id=?", (now, deadline, request_id))
 
     def owner_finish(self, request_id, state, result, error):
-        if state not in ("succeeded", "failed", "issued") or (result is not None and not isinstance(result, dict)):
+        if state not in ("succeeded", "failed", "issued", "interrupted") or (result is not None and not isinstance(result, dict)):
             raise ValueError("Invalid operation result")
         encoded = json.dumps(result, ensure_ascii=False, allow_nan=False) if result is not None else None
         if encoded is not None and len(encoded.encode()) > 12_288:

@@ -1,0 +1,22 @@
+[Unit]
+Description=Execute one independently authorized ICC fleet grant
+Requires=icc-control.socket
+After=icc-control.socket network-online.target
+ConditionPathExists=/run/icc-fleet/grant.json
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -B /opt/icc-control/fleet_control.py
+TimeoutStartSec=45min
+UMask=0077
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ReadWritePaths=/run/icc-fleet /var/lib/icc-fleet-target
+StateDirectory=icc-fleet-target
+StateDirectoryMode=0700
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

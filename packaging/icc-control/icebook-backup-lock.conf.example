@@ -1,0 +1,4 @@
+[Service]
+ExecStart=
+ExecStart=/usr/bin/python3 -I -B /opt/icc-control/restic_guard.py scheduled
+KillMode=control-group
