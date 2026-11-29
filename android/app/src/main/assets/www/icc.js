@@ -145,12 +145,17 @@ export function createIcc(root, {api, icon, bridge}) {
     const online=ns.filter(n=>n.state==='ok').length;
     const active=ns.filter(n=>n.active).length;
     const degraded=[...ns.filter(n=>n.active),...dashboard.sites].filter(n=>n.state!=='ok');
+    const down=ns.filter(n=>n.active&&n.state!=='ok').length;
+    const last=Math.max(...[...ns,...dashboard.sites].map(n=>n.last||0));
     const kpi = (label,value,symbol) => element('div','icc-kpi',glyph(symbol),el('b','',value),el('span','',label));
     return element('div','icc-stack',el('h1','','Обзор инфраструктуры'),
       element('div','icc-kpis',kpi('Доступно узлов',online+' / '+active,'server'),
         kpi('Сайты онлайн',dashboard.sites.filter(s=>s.state==='ok').length+' / '+dashboard.sites.length,'globe'),
         kpi('Проблемы',degraded.filter(n=>n.level==='error').length,'circle-x'),
         kpi('Предупреждения',degraded.filter(n=>n.level!=='error').length,'warn')),
+      element('div','icc-summary',el('strong','',active===0?'Нет активных проверок':degraded.length?'Есть отклонения':'Проверки в норме'),
+        el('span','','Узлы без свежего ответа: '+down),el('span','','Ожидают подключения: '+(ns.length-active)),
+        last>0?el('span','','Последний опрос · '+time(last)):null),
       element('div','icc-pair',...ns.filter(n=>['home-server','router'].includes(n.role)).map(hardwareCard)),
       chartBlock(focusNode(),true),
       group('Узлы инфраструктуры',element('div','icc-nodes',...ns.map(compact))),

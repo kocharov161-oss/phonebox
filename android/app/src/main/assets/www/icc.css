@@ -46,6 +46,8 @@ body.icc-active #remote-transport,body.icc-active #offline{display:none}
   border-left:2px solid #42dacc;border-radius:8px;padding:8px;min-width:0}
 .icc-kpi b{font-size:22px;line-height:1.1;white-space:nowrap;letter-spacing:-.04em}
 .icc-kpi>span:last-child{grid-column:1/-1;margin-top:4px;font-size:11px;color:var(--icc-muted)}
+.icc-summary{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:center;color:var(--icc-muted);font-size:11px}
+.icc-summary strong{color:var(--icc-ink)}
 .icc-card{min-width:0;overflow:hidden;padding:12px;background:var(--icc-layer);
   border:1px solid var(--icc-line)!important;border-radius:10px}
 .icc-card>h2{margin-bottom:8px!important}
@@ -94,6 +96,11 @@ body.icc-active #remote-transport,body.icc-active #offline{display:none}
 .icc-dialog{max-width:min(88vw,420px);color:var(--icc-ink);background:var(--icc-card);border:1px solid var(--icc-line);border-radius:11px;padding:16px}
 .icc-dialog::backdrop{background:#050a0ddd}
 .icc-setting{display:flex;align-items:center;gap:8px;margin-top:12px}
+@media (orientation:landscape) and (max-height:470px){
+  .icc-header{min-height:44px;padding-block:4px}
+  .icc-nav{padding-block:4px;gap:1px}
+  .icc-nav-button{min-height:33px;padding-block:4px}
+}
 @media(max-width:650px), (orientation:portrait){
   .icc-frame{flex-direction:column-reverse}
   .icc-nav{flex:0 0 auto;flex-direction:row;border-right:0;border-top:1px solid var(--icc-line);
