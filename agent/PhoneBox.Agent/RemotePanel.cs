@@ -132,7 +132,15 @@ internal sealed class RemotePanel(string host, int publicPort, int editorPort, s
                 break;
             case "/api/push":
                 var pushed = view.Get();
-                await ctx.Response.WriteAsJsonAsync(new { version = pushed.PushVersion, items = pushed.Items }, Json, ctx.RequestAborted);
+                if (ctx.Request.Query.ContainsKey("metric") || ctx.Request.Query.ContainsKey("node") || ctx.Request.Query.ContainsKey("period"))
+                {
+                    await IccHistory.WriteAsync(ctx, pushed.Dashboard);
+                    break;
+                }
+                if (ctx.Request.Query["view"] == "icc" && pushed.Dashboard is { } dashboard)
+                    await ctx.Response.WriteAsJsonAsync(new { version = pushed.PushVersion, dashboard }, Json, ctx.RequestAborted);
+                else
+                    await ctx.Response.WriteAsJsonAsync(new { version = pushed.PushVersion, items = pushed.Items }, Json, ctx.RequestAborted);
                 break;
             case "/api/state":
                 await ctx.Response.WriteAsJsonAsync(State(ctx, view.Get()), Json, ctx.RequestAborted);

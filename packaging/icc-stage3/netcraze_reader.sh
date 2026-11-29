@@ -41,4 +41,30 @@ xray=inactive
 reverse=inactive
 if pidof xray >/dev/null; then xray=active; fi
 if pidof autossh >/dev/null; then reverse=active; fi
+printf '},"temperatures":{'
+comma=''
+for zone in /sys/class/thermal/thermal_zone*; do
+  [ -r "$zone/type" ] && [ -r "$zone/temp" ] || continue
+  read -r ident < "$zone/type" || continue
+  read -r milli < "$zone/temp" || continue
+  case "$ident" in ''|*[!A-Za-z0-9_]*) continue;; esac
+  case "$milli" in ''|*[!0-9]*) continue;; esac
+  [ "$milli" -le 150000 ] || continue
+  awk -v key="$ident" -v value="$milli" -v comma="$comma" 'BEGIN {printf "%s\"%s\":%.3f",comma,key,value/1000}'
+  comma=','
+done
+printf '},"interface_meta":{'
+comma=''
+for iface in /sys/class/net/*; do
+  name=${iface##*/}
+  case "$name" in ''|*[!A-Za-z0-9_.-]*) continue;; esac
+  read -r state < "$iface/operstate" || continue
+  case "$state" in ''|*[!a-z]*) continue;; esac
+  speed=null
+  if [ -r "$iface/speed" ] && read -r mbps < "$iface/speed" 2>/dev/null; then
+    case "$mbps" in ''|0|*[!0-9]*) :;; *) speed=$mbps;; esac
+  fi
+  printf '%s"%s":{"state":"%s","speed":%s}' "$comma" "$name" "$state" "$speed"
+  comma=','
+done
 printf '},"services":{"xray.service":"%s","autossh.service":"%s"}}\n' "$xray" "$reverse"

@@ -22,6 +22,7 @@ import urllib.parse
 import urllib.request
 
 from linux_reader import read as read_linux
+from dashboard import current as dashboard
 
 STATE = Path("/var/lib/icc-collector")
 VIEW = Path("/run/icc-view/panel.json")
@@ -120,6 +121,7 @@ def collect(node):
                 "-o", "HostKeyAlias=icc-netcraze", f"root@{node['address']}"]
     else:
         args = [*settings, "-i", str(STATE / "id_ed25519"), "-p", str(node["port"]), f"{node['account']}@{node['address']}"]
+    t0 = time.monotonic()
     try:
         result = subprocess.run(args, capture_output=True, timeout=8)
     except subprocess.TimeoutExpired:
@@ -138,6 +140,7 @@ def collect(node):
             raise ValueError("reader schema")
     except (ValueError, UnicodeError):
         raise ObservationError("missing") from None
+    value["collection_duration_seconds"] = time.monotonic() - t0
     return value
 
 
@@ -180,6 +183,9 @@ def observation(node, value, previous, now):
         metrics[("temperature_celsius", "sensor", name)] = temp
     for name, busy in value.get("gpus", {}).items():
         metrics[("gpu_percent", "device", name)] = busy
+    for key in ("collection_duration_seconds", "cpu_frequency_hertz", "gpu_frequency_hertz", "gpu_power_watts"):
+        if value.get(key) is not None:
+            metrics[key] = value[key]
     for unit in node.get("services", []):
         if unit in value.get("services", {}):
             metrics[("service_active", "unit", unit)] = int(value["services"][unit] == "active")
@@ -434,7 +440,9 @@ def run(path):
                         lines.append(line(metric, code, value, extra))
             Scrape.body = "".join(lines).encode()
             view = pages(targets, results, counters, events, now)
-            body = json.dumps(view, ensure_ascii=False, separators=(",", ":")).encode()
+            projection = dashboard(targets, results, counters, previous, events, now, STATUS)
+            body = json.dumps({"pages": view, "dashboard": projection}, ensure_ascii=False,
+                              separators=(",", ":")).encode()
             digest = hashlib.sha256(body).digest()
             if digest != last_payload or now - last_written >= 10:
                 write(VIEW, body, 0o644)

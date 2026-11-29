@@ -37,15 +37,29 @@ def read():
     default = min((route for route in routes if len(route) >= 8 and route[1] == "00000000"
                    and int(route[3], 16) & 1), key=lambda route: int(route[6]), default=None)
     temperatures = {}
+    temperature_labels = {}
+    gpu_hz = gpu_watts = None
     for hwmon in sorted(Path("/sys/class/hwmon").glob("hwmon*"))[:24]:
         try:
             chip = (hwmon / "name").read_text().strip()
         except OSError:
             continue
+        if chip == "drivetemp":
+            continue
+        if chip == "amdgpu":
+            gpu_hz = numeric_file(hwmon / "freq1_input")
+            power = numeric_file(hwmon / "power1_average")
+            gpu_watts = power / 1e6 if power is not None else None
         for sensor in sorted(hwmon.glob("temp*_input"))[:8]:
             value = numeric_file(sensor)
             if value is not None and -40_000 <= value <= 150_000:
-                temperatures[f"{chip}/{hwmon.name}/{sensor.stem}"] = value / 1000
+                key = f"{chip}/{hwmon.name}/{sensor.stem}"
+                temperatures[key] = value / 1000
+                try:
+                    label = sensor.with_name(sensor.stem.replace("_input", "_label")).read_text().strip()
+                    temperature_labels[key] = f"{chip} · {label}"
+                except OSError:
+                    pass
     gpus = {}
     for card in sorted(Path("/sys/class/drm").glob("card[0-9]*"))[:12]:
         busy = numeric_file(card / "device/gpu_busy_percent")
@@ -69,12 +83,24 @@ def read():
             health = json.loads(path.read_bytes())
     except (OSError, ValueError):
         pass
+    hz = numeric_file(Path("/sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq"))
+    interface_meta = {}
+    for name in links:
+        try:
+            p = Path("/sys/class/net") / name
+            speed = numeric_file(p / "speed")
+            interface_meta[name] = {"state": (p / "operstate").read_text().strip(),
+                                    "speed": speed if speed is not None and speed > 0 else None}
+        except OSError:
+            continue
     return {
         "cpu_total": sum(cpu), "cpu_busy": sum(cpu) - cpu[3] - cpu[4],
         "mem_total": mem.get("MemTotal"), "mem_available": mem.get("MemAvailable"),
         "uptime": float(Path("/proc/uptime").read_text().split()[0]),
         "disks": filesystems, "links": links, "interface": default[0] if default else None,
-        "temperatures": temperatures,
+        "temperatures": temperatures, "temperature_labels": temperature_labels,
+        "interface_meta": interface_meta, "cpu_frequency_hertz": hz * 1000 if hz is not None else None,
+        "gpu_frequency_hertz": gpu_hz, "gpu_power_watts": gpu_watts,
         "gpus": gpus, "services": services, "health": health,
     }
 

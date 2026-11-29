@@ -16,7 +16,7 @@ internal sealed class RemoteMonitoringView(string path, ConfigStore config) : Ba
     internal sealed record Row(string Label, string Value, string Level);
     internal sealed record ViewPage(string Id, string Name, Row[] Rows);
     internal sealed record Frame(string ConfigVersion, PageConfig[] Pages, string PushVersion,
-        IReadOnlyDictionary<string, PushItem> Items);
+        IReadOnlyDictionary<string, PushItem> Items, JsonElement? Dashboard = null);
 
     internal Frame Get()
     {
@@ -52,7 +52,17 @@ internal sealed class RemoteMonitoringView(string path, ConfigStore config) : Ba
     internal static Frame Decode(byte[] raw, long at)
     {
         if (raw.Length > MaxViewBytes) throw new InvalidDataException("Dashboard view too large.");
-        var view = JsonSerializer.Deserialize<ViewPage[]>(raw, Json);
+        using var doc = JsonDocument.Parse(raw);
+        var source = doc.RootElement;
+        JsonElement? dashboard = null;
+        if (source.ValueKind == JsonValueKind.Object && source.TryGetProperty("dashboard", out var candidate)
+            && candidate.ValueKind == JsonValueKind.Object && candidate.TryGetProperty("nodes", out var nodes)
+            && nodes.ValueKind == JsonValueKind.Array && nodes.GetArrayLength() <= 40)
+        {
+            dashboard = candidate.Clone();
+            source = source.GetProperty("pages");
+        }
+        var view = source.Deserialize<ViewPage[]>(Json);
         if (view is not { Length: > 0 and <= 48 })
             throw new InvalidDataException("Dashboard page count.");
         var pages = new List<PageConfig>(view.Length);
@@ -86,7 +96,7 @@ internal sealed class RemoteMonitoringView(string path, ConfigStore config) : Ba
             }
             pages.Add(new PageConfig { Id = id, Title = entry.Name, IdleSec = 0, Widgets = widgets });
         }
-        return new Frame(Digest(pages), [.. pages], Convert.ToHexString(SHA256.HashData(raw)), items);
+        return new Frame(Digest(pages), [.. pages], Convert.ToHexString(SHA256.HashData(raw)), items, dashboard);
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -117,7 +127,7 @@ internal sealed class RemoteMonitoringView(string path, ConfigStore config) : Ba
                 Volatile.Write(ref _current, decoded);
                 StateSignal.Poke();
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or KeyNotFoundException or InvalidDataException)
             {
                 // A transient invalid file keeps the previous dashboard until it goes stale.
             }

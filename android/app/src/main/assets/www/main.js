@@ -19,6 +19,7 @@ import './widgets/camera.js';
 import './widgets/spectrum.js';
 import './widgets/steam-library.js';
 import './widgets/lyrics.js';
+import { createIcc } from './icc.js';
 
 // PhoneBox desk panel. Pages are grids of widgets, designed in the agent's settings page.
 // A phone is 12 × 6. A tablet keeps the 12 columns and adds rows, so the page holds more widgets.
@@ -2921,8 +2922,10 @@ export function applyDisplay() {
   try { bridge.setLanguage?.(I18n?.getPref() || 'auto'); } catch (_) {}
   try { bridge.setVolumeKeys && bridge.setVolumeKeys(d.volumeKeys !== false); } catch (_) {}
   try { bridge.setPinned && bridge.setPinned(d.pin === true); } catch (_) {}
-  try { bridge.setOrientation && bridge.setOrientation(['portrait', 'auto'].includes(d.orientation) ? d.orientation : 'landscape'); } catch (_) {}
-  try { bridge.setHomeScreen && bridge.setHomeScreen(d.homeScreen === true); } catch (_) {}
+  try { bridge.setOrientation && bridge.setOrientation(document.body.classList.contains('icc-active') ? 'auto'
+    : ['portrait', 'auto'].includes(d.orientation) ? d.orientation : 'landscape'); } catch (_) {}
+  try { bridge.setHomeScreen && bridge.setHomeScreen(remotePanel() && localStorage.getItem('icc-home-option') !== null
+    ? localStorage.getItem('icc-home-option') === 'true' : d.homeScreen === true); } catch (_) {}
   // standby is opt-in: an absent or older agent leaves the stock behaviour alone
   try { bridge.setStandby && bridge.setStandby(d.standby || 'off', +(d.standbyGraceSec ?? 30)); } catch (_) {}
   applyBrightness(true);
@@ -3002,17 +3005,21 @@ export async function loadProcs() {
   try { D.procs = await api('/procs?top=150'); emit('procs'); } catch (_) {}
 }
 
-let pushRequest = 0, appliedPushRequest = 0, pushLoading = false;
+let pushRequest = 0, appliedPushRequest = 0, pushLoading = false, icc = null;
 export async function loadPush() {
   if (remotePanel() && pushLoading) return;
   pushLoading = true;
   const req = ++pushRequest;
   try {
-    const r = await api('/push');
+    const r = await api(remotePanel() ? '/push?view=icc' : '/push');
     if (req < appliedPushRequest) return;
     appliedPushRequest = req;
     D.push = r.items || {};
     pushVersion = r.version;
+    if (remotePanel() && r.dashboard) {
+      icc ??= createIcc($('icc'), {api, icon, bridge});
+      icc.update(r.dashboard, r.version);
+    }
     emit('push');
   } catch (_) {} finally { pushLoading = false; }
 }
@@ -3151,6 +3158,7 @@ function updateRemoteStatus() {
     : remoteProbe === 'failed' && remoteProbeFailures >= 2 ? 'unavailable'
       : remoteProbe === 'http' ? 'stale' : 'reconnecting';
   const badge = $('remote-transport');
+  icc?.status(status);
   document.body.classList.add('remote-panel');
   badge.hidden = false;
   badge.dataset.status = status;
