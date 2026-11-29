@@ -1,0 +1,201 @@
+"""Local ICC operation catalog and durable journal. Caller identity is supplied by the trusted host."""
+
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from dataclasses import dataclass
+import json
+import re
+import sqlite3
+import time
+from pathlib import Path
+
+
+ID = re.compile(r"[a-z0-9][a-z0-9-]{0,63}\Z")
+REQUEST_ID = re.compile(r"[a-f0-9]{32}\Z")
+
+
+class OperationUnavailable(Exception):
+    """A target or observation is unavailable."""
+
+
+class OperationConflict(Exception):
+    """A request ID was reused for a different operation or a target is busy."""
+
+
+@dataclass(frozen=True)
+class Operation:
+    target: str
+    code: str
+    name: str
+    category: str
+    perform: Callable[[], dict]
+
+
+class OperationJournal:
+    def __init__(self, path: Path, operations: list[Operation]):
+        self.path = path
+        self.operations = {(op.target, op.code): op for op in operations}
+        if len(self.operations) != len(operations) or any(
+            not ID.fullmatch(op.target) or not ID.fullmatch(op.code) for op in operations
+        ):
+            raise ValueError("Invalid operations catalog")
+        with self._connect() as db:
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS operation (
+                    id TEXT PRIMARY KEY, actor TEXT NOT NULL, target TEXT NOT NULL,
+                    code TEXT NOT NULL, name TEXT NOT NULL, state TEXT NOT NULL,
+                    created REAL NOT NULL, started REAL, finished REAL,
+                    result TEXT, error TEXT
+                );
+                CREATE UNIQUE INDEX IF NOT EXISTS busy_target ON operation(target)
+                    WHERE state IN ('queued', 'running');
+                CREATE INDEX IF NOT EXISTS operation_actor_time ON operation(actor, created DESC);
+                """)
+            db.execute("""
+                UPDATE operation SET state = 'interrupted', finished = ?, error = 'worker-restarted'
+                 WHERE state IN ('queued', 'running')
+                """, (time.time(),))
+        self.workers = ThreadPoolExecutor(max_workers=2, thread_name_prefix="icc-operation")
+
+    @contextmanager
+    def _connect(self):
+        db = sqlite3.connect(self.path, timeout=3)
+        db.row_factory = sqlite3.Row
+        try:
+            with db:
+                yield db
+        finally:
+            db.close()
+
+    def close(self):
+        self.workers.shutdown(wait=True)
+
+    def catalog(self):
+        return [dict(target=op.target, code=op.code, name=op.name, category=op.category, risk="read")
+                for op in self.operations.values()]
+
+    def request(self, actor: str, request_id: str, target: str, code: str):
+        if not isinstance(request_id, str) or not REQUEST_ID.fullmatch(request_id) or any(
+            not isinstance(value, str) or not ID.fullmatch(value) for value in (actor, target, code)
+        ):
+            raise ValueError("Invalid operation identity")
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            found = db.execute("SELECT * FROM operation WHERE id = ?", (request_id,)).fetchone()
+            if found is not None:
+                if (found["actor"], found["target"], found["code"]) != (actor, target, code):
+                    raise OperationConflict("Request ID already in use")
+                return self._public(found)
+            op = self.operations.get((target, code))
+            if op is None:
+                raise OperationUnavailable("Unknown operation")
+            if db.execute("SELECT COUNT(*) FROM operation WHERE state IN ('queued', 'running')").fetchone()[0] >= 8:
+                raise OperationConflict("Operation queue is full")
+            try:
+                db.execute("""
+                    INSERT INTO operation (id, actor, target, code, name, state, created)
+                    VALUES (?, ?, ?, ?, ?, 'queued', ?)
+                    """, (request_id, actor, target, code, op.name, time.time()))
+            except sqlite3.IntegrityError as error:
+                raise OperationConflict("Target is busy") from error
+        try:
+            self.workers.submit(self._perform, request_id, op)
+        except RuntimeError:
+            self._finish(request_id, "interrupted", None, "worker-unavailable")
+        return self.get(actor, request_id)
+
+    def _perform(self, request_id: str, op: Operation):
+        with self._connect() as db:
+            db.execute("UPDATE operation SET state = 'running', started = ? WHERE id = ?",
+                       (time.time(), request_id))
+        try:
+            result = json.dumps(op.perform(), ensure_ascii=False, allow_nan=False)
+            if len(result.encode()) > 12_288:
+                self._finish(request_id, "failed", None, "result-too-large")
+            else:
+                self._finish(request_id, "succeeded", result, None)
+        except OperationUnavailable:
+            self._finish(request_id, "failed", None, "observation-unavailable")
+        except Exception:
+            self._finish(request_id, "failed", None, "operation-failed")
+
+    def _finish(self, request_id: str, state: str, result: str | None, error: str | None):
+        with self._connect() as db:
+            db.execute("UPDATE operation SET state = ?, finished = ?, result = ?, error = ? WHERE id = ?",
+                       (state, time.time(), result, error, request_id))
+
+    def get(self, actor: str, request_id: str):
+        with self._connect() as db:
+            row = db.execute("SELECT * FROM operation WHERE actor = ? AND id = ?", (actor, request_id)).fetchone()
+        return self._public(row) if row is not None else None
+
+    def recent(self, actor: str):
+        with self._connect() as db:
+            rows = db.execute("SELECT * FROM operation WHERE actor = ? ORDER BY created DESC LIMIT 30", (actor,)).fetchall()
+        return [self._public(row) for row in rows]
+
+    @staticmethod
+    def _public(row):
+        return dict(id=row["id"], target=row["target"], code=row["code"], name=row["name"], state=row["state"],
+                    created=row["created"], duration=max(0, row["finished"] - row["started"])
+                    if row["finished"] is not None and row["started"] is not None else None,
+                    result=json.loads(row["result"]) if row["result"] is not None else None, error=row["error"])
+
+
+def observation_catalog(registry_path: Path, panel_path: Path):
+    """Describe the operations supported by the existing ICC reader projection."""
+    targets = json.loads(registry_path.read_text(encoding="utf-8"))["targets"]
+
+    def observation(target, field):
+        view = json.loads(panel_path.read_text(encoding="utf-8"))["dashboard"]
+        item = next((n for n in view["sites" if target["kind"] == "https" else "nodes"]
+                     if n["id"] == target["id"]), None)
+        if item is None:
+            raise OperationUnavailable
+        last = item.get("last")
+        fresh = last is not None and 0 <= time.time() - last <= 2 * target["interval"] + 10
+        result = dict(observed=last, fresh=fresh, state=item["state"], status=item["status"])
+        if not fresh:
+            return result
+        if field == "sites":
+            result.update(http=item.get("http"), latency=item.get("latency"))
+        elif field == "services":
+            result["services"] = [dict(name=s["name"], up=s["up"]) for s in item.get("services", [])
+                                  if s["name"] in target.get("services", [])]
+        elif field == "network":
+            result.update(
+                interfaces=[{key: link.get(key) for key in ("name", "state", "rx", "tx", "errors", "drops")}
+                            for link in item.get("links", [])[:24]],
+                tunnels=[{key: link.get(key) for key in ("name", "rx", "tx")}
+                         for link in item.get("tunnels", [])[:12]],
+                collectionSeconds=item.get("latency"),
+            )
+        elif field == "backup":
+            backup = item.get("backup") or {}
+            result.update(snapshot=backup.get("last"), readable=backup.get("readable"))
+        else:
+            result.update(cpu=item.get("cpu"), memory=item.get("ram"), available=item.get("available"),
+                          uptime=item.get("uptime"))
+        return result
+
+    operations = []
+    metadata = {
+        "diagnostic": ("node-snapshot", "Прочитать состояние узла"),
+        "services": ("service-observation", "Прочитать состояние служб"),
+        "network": ("network-observation", "Прочитать счётчики сети"),
+        "backup": ("backup-observation", "Прочитать статус снимка"),
+        "sites": ("site-observation", "Прочитать последнюю HTTPS-проверку"),
+    }
+    for target in targets:
+        if target["lifecycle"] != "active":
+            continue
+        fields = ["sites"] if target["kind"] == "https" else ["diagnostic"]
+        for field in ("services", "network", "backup"):
+            if target["kind"] != "https" and target.get(field):
+                fields.append(field)
+        for field in fields:
+            code, name = metadata[field]
+            operations.append(Operation(target["id"], code, name, field,
+                                        lambda target=target, field=field: observation(target, field)))
+    return operations

@@ -96,6 +96,17 @@ body.icc-active #remote-transport,body.icc-active #offline{display:none}
 .icc-dialog{max-width:min(88vw,420px);color:var(--icc-ink);background:var(--icc-card);border:1px solid var(--icc-line);border-radius:11px;padding:16px}
 .icc-dialog::backdrop{background:#050a0ddd}
 .icc-setting{display:flex;align-items:center;gap:8px;margin-top:12px}
+.icc-control-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:4px}
+.icc-control-toolbar .icc-select{flex:1;min-width:0;max-width:350px;min-height:38px}
+.icc-control-action,.icc-control-record summary{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 0}
+.icc-control-action,.icc-control-record{border-bottom:1px solid #203845}
+.icc-control-action:last-child,.icc-control-record:last-child{border-bottom:0}
+.icc-control-action strong,.icc-control-record summary strong{display:block;font-weight:650}
+.icc-control-action small,.icc-control-record summary small{display:block;margin-top:2px;color:var(--icc-muted);font-size:11px}
+.icc-control-record summary{cursor:pointer;font-size:12px}
+.icc-control-record summary>span:last-child{color:var(--icc-accent);text-align:right}
+.icc-control-run{background:#15383d;color:#bffef7!important;border-radius:6px;min-height:38px;padding:6px 11px}
+.icc-control-run:disabled{opacity:.5;cursor:default!important}
 @media (orientation:landscape) and (max-height:470px){
   .icc-header{min-height:44px;padding-block:4px}
   .icc-nav{padding-block:4px;gap:1px}

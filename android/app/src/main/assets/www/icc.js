@@ -1,8 +1,11 @@
 // The ICC presentation uses the existing PhoneBox Remote WebView and bridge.
+import { createIccControl } from './icc-control.js';
+
 const sections = [
   ['overview','house','Обзор'], ['nodes','server','Узлы'], ['hardware','cpu','Оборудование'],
   ['analytics','chart-column','Аналитика'], ['network','network','Сеть'], ['services','layers','Сервисы'],
-  ['beget','hard-drive','Beget'], ['events','calendar-days','События'], ['future','bot','Codex и управление'],
+  ['beget','hard-drive','Beget'], ['events','calendar-days','События'], ['control','sliders-horizontal','Управление'],
+  ['future','bot','Codex'],
 ];
 const periods = [['1h','1 час'],['6h','6 часов'],['24h','24 часа'],['7d','7 дней'],['30d','30 дней']];
 const metrics = [['temperature','Температуры','°C'],['cpu','CPU','%'],['ram','RAM','%'],
@@ -28,7 +31,7 @@ const sensorName = s => {
   return s.replaceAll('_thermal', ' thermal').replaceAll('_',' ');
 };
 
-export function createIcc(root, {api, icon, bridge}) {
+export function createIcc(root, {api, icon, bridge, controlTransport}) {
   const el = (tag, cls, text) => {
     const element = document.createElement(tag);
     if (cls) element.className = cls;
@@ -87,9 +90,12 @@ export function createIcc(root, {api, icon, bridge}) {
   const validNodes = () => dashboard?.nodes || [];
   const selectedNode = () => validNodes().find(n=>n.id===nodeId);
   const focusNode = () => (selectedNode()?.active && selectedNode()) || validNodes().find(n=>n.role==='home-server'&&n.active) || validNodes().find(n=>n.active);
+  const control = createIccControl({el, element, group, row, empty, makeButton, transport: controlTransport,
+    targets: () => [...validNodes(), ...(dashboard?.sites || [])]});
   function go(where,id='') {
     if (where==='beget' && metric==='temperature') metric='cpu';
     section=where; nodeId=id; main.scrollTop=0; render();
+    if (where==='control') control.update();
   }
   function cardHeading(n) {
     return element('div','icc-card-heading',element('div','icc-name',glyph(n.kind==='router'?'radio-tower':'server'),el('h2','',n.name)),stat(n));
@@ -334,12 +340,13 @@ export function createIcc(root, {api, icon, bridge}) {
           s.up===1?'Активна':s.up===0?'Остановлена':'Нет данных',s.up===1?'ok':s.up===0?'bad':'warn')))));break;
       case 'beget': body=beget();break;
       case 'events': body=element('div','icc-stack',el('h1','','События'),events());break;
-      case 'future': body=element('div','icc-stack',el('h1','','Codex и управление'),
+      case 'control': body=control.view;break;
+      case 'future': body=element('div','icc-stack',el('h1','','Codex'),
         group('Codex',empty('Интеграция запланирована')),
-        group('Управление',empty('Команды и подтверждение действий запланированы')),
         group('Автоматизация',empty('Сценарии автоматизации запланированы')));break;
       default: body=overview();
     }
+    if (body === main.firstElementChild) return;
     const scroll=main.scrollTop;
     main.replaceChildren(body);main.scrollTop=scroll;
   }
