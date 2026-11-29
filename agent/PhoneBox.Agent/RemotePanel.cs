@@ -8,7 +8,7 @@ using Microsoft.AspNetCore.ResponseCompression;
 namespace PhoneBox.Agent;
 
 /// <summary>Read-only internet-facing PhoneBox mode with its own listeners and state.</summary>
-internal sealed class RemotePanel(string host, int publicPort, int editorPort, string pin, RemotePhoneKeys keys)
+internal sealed class RemotePanel(string host, int publicPort, int editorPort, string pin, RemotePhoneKeys keys, IccOperator? iccOperator)
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private readonly PairingCodes _codes = new();
@@ -54,8 +54,12 @@ internal sealed class RemotePanel(string host, int publicPort, int editorPort, s
         var folder = Path.GetDirectoryName(config)!;
         Directory.CreateDirectory(folder);
         var cert = Lan.Certificate(folder);
+        var operatorKeys = Arg("--icc-operator-keys") ?? "/etc/icc-control/operators";
+        var operatorSocket = Arg("--icc-operator-socket") ?? "/run/icc-control.sock";
+        var iccOperator = OperatingSystem.IsLinux() && Directory.Exists(operatorKeys)
+            ? new IccOperator(operatorKeys, operatorSocket) : null;
         var panel = new RemotePanel(host.ToLowerInvariant(), remotePort, editorPort, Lan.Fingerprint(cert),
-            new RemotePhoneKeys(Path.Combine(folder, "remote-keys.json")));
+            new RemotePhoneKeys(Path.Combine(folder, "remote-keys.json")), iccOperator);
 
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.AddFilter("Microsoft.AspNetCore", LogLevel.Warning);
@@ -102,13 +106,14 @@ internal sealed class RemotePanel(string host, int publicPort, int editorPort, s
             await EditorAsync(ctx, method, path);
             return;
         }
+        var operatorRoute = iccOperator is not null && IccOperator.Allows(method, path);
         if (ctx.Connection.LocalPort != publicPort || !ctx.Request.IsHttps
-            || ctx.Request.Headers.ContainsKey("Origin") || !Allowed(method, path))
+            || ctx.Request.Headers.ContainsKey("Origin") || (!Allowed(method, path) && !operatorRoute))
         {
             ctx.Response.StatusCode = StatusCodes.Status403Forbidden;
             return;
         }
-        if (method == "POST")
+        if (method == "POST" && path == "/api/pair/claim")
         {
             await ClaimAsync(ctx);
             return;
@@ -116,6 +121,11 @@ internal sealed class RemotePanel(string host, int publicPort, int editorPort, s
         if (!keys.Authorize(ctx.Request.Headers.Authorization))
         {
             ctx.Response.StatusCode = StatusCodes.Status403Forbidden;
+            return;
+        }
+        if (operatorRoute)
+        {
+            await iccOperator!.HandleAsync(ctx, method, path);
             return;
         }
         var view = ctx.RequestServices.GetRequiredService<RemoteMonitoringView>();

@@ -107,6 +107,7 @@ body.icc-active #remote-transport,body.icc-active #offline{display:none}
 .icc-control-record summary>span:last-child{color:var(--icc-accent);text-align:right}
 .icc-control-run{background:#15383d;color:#bffef7!important;border-radius:6px;min-height:38px;padding:6px 11px}
 .icc-control-run:disabled{opacity:.5;cursor:default!important}
+.icc-enrollment{display:block;padding:8px 0;color:var(--icc-muted);overflow-wrap:anywhere;user-select:text}
 @media (orientation:landscape) and (max-height:470px){
   .icc-header{min-height:44px;padding-block:4px}
   .icc-nav{padding-block:4px;gap:1px}

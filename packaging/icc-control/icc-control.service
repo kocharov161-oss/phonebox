@@ -1,0 +1,23 @@
+[Unit]
+Description=ICC operation catalog and journal
+Requires=icc-control.socket
+
+[Service]
+ExecStart=/usr/bin/python3 -B /opt/icc-control/worker.py
+DynamicUser=yes
+StateDirectory=icc-control
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=
+CPUQuota=25%
+MemoryMax=96M
+TasksMax=12

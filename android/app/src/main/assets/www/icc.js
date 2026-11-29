@@ -1,5 +1,5 @@
 // The ICC presentation uses the existing PhoneBox Remote WebView and bridge.
-import { createIccControl } from './icc-control.js';
+import { createIccControl, nativeIccTransport } from './icc-control.js';
 
 const sections = [
   ['overview','house','Обзор'], ['nodes','server','Узлы'], ['hardware','cpu','Оборудование'],
@@ -90,7 +90,7 @@ export function createIcc(root, {api, icon, bridge, controlTransport}) {
   const validNodes = () => dashboard?.nodes || [];
   const selectedNode = () => validNodes().find(n=>n.id===nodeId);
   const focusNode = () => (selectedNode()?.active && selectedNode()) || validNodes().find(n=>n.role==='home-server'&&n.active) || validNodes().find(n=>n.active);
-  const control = createIccControl({el, element, group, row, empty, makeButton, transport: controlTransport,
+  const control = createIccControl({el, element, group, row, empty, makeButton, transport: controlTransport ?? nativeIccTransport(bridge),
     targets: () => [...validNodes(), ...(dashboard?.sites || [])]});
   function go(where,id='') {
     if (where==='beget' && metric==='temperature') metric='cpu';

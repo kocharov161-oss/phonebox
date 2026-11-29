@@ -1,0 +1,71 @@
+package net.oxog.phonebox.deskpanel
+
+import android.os.Build
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import androidx.annotation.RequiresApi
+import org.json.JSONObject
+import java.security.KeyPairGenerator
+import java.security.KeyStore
+import java.security.MessageDigest
+import java.security.Signature
+import java.security.spec.ECGenParameterSpec
+
+@RequiresApi(Build.VERSION_CODES.R)
+internal object IccOperatorKey {
+    private const val alias = "icc-operator-v1"
+    private val lock = Any()
+    private fun keys(): KeyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+
+    fun enrollment(): String = synchronized(lock) {
+        val store = keys()
+        if (!store.containsAlias(alias)) {
+            KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore").apply {
+                initialize(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN)
+                    .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
+                    .setDigests(KeyProperties.DIGEST_SHA256)
+                    .setUserAuthenticationRequired(true)
+                    .setUserAuthenticationParameters(120, KeyProperties.AUTH_DEVICE_CREDENTIAL)
+                    .build())
+                generateKeyPair()
+            }
+        }
+        Base64.encodeToString(keys().getCertificate(alias).publicKey.encoded, Base64.NO_WRAP)
+    }
+
+    fun exchange(link: AgentLink, pc: AgentLink.Pc, request: ByteArray?): Pair<Int, String> {
+        val key = keys().getEntry(alias, null) as? KeyStore.PrivateKeyEntry ?: return 412 to ""
+        val device = digest(key.certificate.publicKey.encoded)
+        val challenge = link.iccOperatorExchange(pc, "GET", true, null, mapOf("X-ICC-Device" to device))
+        val envelope = challenge.body.use { it.readNBytesCompat(512).toString(Charsets.UTF_8) }
+        if (challenge.code != 200) return challenge.code to ""
+        val nonce = JSONObject(envelope).getString("nonce")
+        require(nonce.matches(Regex("[a-f0-9]{48}")))
+        val method = if (request == null) "GET" else "POST"
+        val message = "icc-operator-v1\n$nonce\n$method\n/api/icc-control/operations\n${digest(request ?: ByteArray(0))}"
+        val signature = Signature.getInstance("SHA256withECDSA").apply {
+            initSign(key.privateKey)
+            update(message.toByteArray(Charsets.UTF_8))
+        }.sign()
+        val reply = link.iccOperatorExchange(pc, method, false, request, mapOf(
+            "X-ICC-Device" to device, "X-ICC-Nonce" to nonce,
+            "X-ICC-Signature" to Base64.encodeToString(signature, Base64.NO_WRAP),
+        ))
+        return reply.body.use { reply.code to it.readNBytesCompat(512 * 1024).toString(Charsets.UTF_8) }
+    }
+
+    private fun digest(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes)
+        .joinToString("") { "%02x".format(java.util.Locale.ROOT, it.toInt() and 0xff) }
+
+    private fun java.io.InputStream.readNBytesCompat(limit: Int): ByteArray {
+        val output = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(4096)
+        while (true) {
+            val count = read(buffer)
+            if (count < 0) return output.toByteArray()
+            if (output.size() + count > limit) throw java.io.IOException("ICC reply is too large")
+            output.write(buffer, 0, count)
+        }
+    }
+}

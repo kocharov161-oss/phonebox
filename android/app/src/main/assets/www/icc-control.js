@@ -26,6 +26,30 @@ const date = value => Number.isFinite(value) ? new Date(value * 1000).toLocaleSt
 const busy = state => state === 'queued' || state === 'running';
 const traffic = bytes => Number.isFinite(bytes) ? `${number(bytes / 2**20)} МиБ` : '—';
 
+export function nativeIccTransport(bridge) {
+  if (!bridge?.iccRequest) return null;
+  const calls = new Map();
+  let sequence = 0;
+  window.onIccOperatorReply = (id, status, text) => calls.get(id)?.(status, text);
+  function send(item) {
+    return new Promise((resolve, reject) => {
+      const callback = ++sequence;
+      const complete = (status, text) => {
+        calls.delete(callback);
+        clearTimeout(timer);
+        if (status !== 200) { reject(Object.assign(new Error('ICC request failed'), { status })); return; }
+        try { resolve(JSON.parse(text)); } catch (error) { reject(error); }
+      };
+      const timer = setTimeout(() => complete(503, ''), 18_000);
+      calls.set(callback, complete);
+      try {
+        if (!bridge.iccRequest(callback, item?.id || '', item?.target || '', item?.code || '')) complete(503, '');
+      } catch (_) { complete(503, ''); }
+    });
+  }
+  return { list: () => send(null), request: send, enroll: () => bridge.iccEnrollment(), unlock: () => bridge.iccUnlock() };
+}
+
 export function createIccControl({ el, element, group, row, empty, makeButton, targets, transport }) {
   const view = element('div', 'icc-stack', el('h1', '', 'Управление'));
   const workspace = el('div', 'icc-stack');
@@ -37,6 +61,8 @@ export function createIccControl({ el, element, group, row, empty, makeButton, t
   let entries = [];
   let loaded = false;
   let message = '';
+  let accessCode = 0;
+  let enrollment = '';
   let pending = null;
   let timer = 0;
   let revision = 0;
@@ -113,9 +139,16 @@ export function createIccControl({ el, element, group, row, empty, makeButton, t
       return details;
     });
     const refresh = makeButton('Обновить', update, 'icc-text-button');
-    const retry = pending && !submitting ? makeButton('Повторить тот же запрос', () => submit(pending), 'icc-text-button') : null;
+    const retry = pending && !submitting && !accessCode ? makeButton('Повторить тот же запрос', () => submit(pending), 'icc-text-button') : null;
+    const unlock = transport.unlock && accessCode === 401 ? makeButton('Вход оператора', transport.unlock, 'icc-control-run') : null;
+    const enroll = transport.enroll && [401, 403, 412].includes(accessCode) ? makeButton('Код регистрации', () => {
+      enrollment = transport.enroll();
+      if (!enrollment) message = 'Для регистрации нужна защищённая блокировка экрана Android';
+      render();
+    }, 'icc-text-button') : null;
     workspace.replaceChildren(
-      group('Операции', element('div', 'icc-control-toolbar', chooser, refresh), status, retry,
+      group('Операции', element('div', 'icc-control-toolbar', chooser, refresh), status, unlock, enroll,
+        enrollment ? el('code', 'icc-enrollment', enrollment) : null, retry,
         ...actionRows, loaded && !actions.length ? empty('Для этого узла нет доступных операций') : null),
       group('Журнал операций', ...history, loaded && !history.length ? empty('Журнал пока пуст') : null),
     );
@@ -123,7 +156,16 @@ export function createIccControl({ el, element, group, row, empty, makeButton, t
 
   function schedule() {
     clearTimeout(timer);
-    if (view.isConnected && !document.hidden && entries.some(item => busy(item.state))) timer = setTimeout(update, 1500);
+    if (!view.isConnected || document.hidden) return;
+    if (entries.some(item => busy(item.state))) timer = setTimeout(update, 1500);
+    else if (transport.unlock && loaded) timer = setTimeout(update, 15_000);
+  }
+
+  function clearAccess(statusCode) {
+    accessCode = statusCode;
+    operations = []; entries = []; loaded = false;
+    message = statusCode === 401 ? 'Подтвердите вход с помощью блокировки экрана Android'
+      : 'Устройство не имеет действующего допуска';
   }
 
   async function update() {
@@ -133,13 +175,17 @@ export function createIccControl({ el, element, group, row, empty, makeButton, t
     try {
       const frame = await transport.list();
       if (revision !== viewedRevision) return;
+      accessCode = 0; enrollment = '';
       operations = frame.operations;
       entries = frame.entries;
       loaded = true;
       if (pending && entries.some(entry => entry.id === pending.id)) pending = null;
       message = pending ? 'Ответ не получен. Повтор использует тот же идентификатор.' : '';
-    } catch (_) {
-      if (revision === viewedRevision) message = 'Журнал и каталог сейчас недоступны';
+    } catch (error) {
+      if (revision === viewedRevision) {
+        if ([401, 403, 412].includes(error.status)) clearAccess(error.status);
+        else message = 'Журнал и каталог сейчас недоступны';
+      }
     } finally {
       refreshing = false;
       render();
@@ -160,7 +206,9 @@ export function createIccControl({ el, element, group, row, empty, makeButton, t
       pending = null;
       message = '';
     } catch (error) {
-      if (error.status === 403 || error.status === 409 || error.status === 422) {
+      if ([401, 403, 412].includes(error.status)) {
+        clearAccess(error.status);
+      } else if (error.status === 409 || error.status === 422) {
         pending = null;
         message = error.status === 409 ? 'Узел занят другой операцией' : 'Операция отклонена';
       } else {
@@ -173,6 +221,13 @@ export function createIccControl({ el, element, group, row, empty, makeButton, t
     }
   }
 
+  if (transport?.unlock) window.onIccOperatorUnlock = ok => {
+    if (ok) update();
+    else { clearAccess(401); render(); }
+  };
+  if (transport?.unlock) document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && view.isConnected) update();
+  });
   render();
   return { view, update };
 }

@@ -1,0 +1,11 @@
+[Unit]
+Description=Local ICC read-only operation socket
+
+[Socket]
+ListenStream=/run/icc-control.sock
+SocketUser=phonebox-remote
+SocketMode=0600
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

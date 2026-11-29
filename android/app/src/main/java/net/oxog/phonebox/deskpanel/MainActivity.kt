@@ -81,6 +81,8 @@ class MainActivity : Activity(), SensorEventListener {
     private var destroyed = false
     private val dictation by lazy { Dictation(this) { script -> if (!destroyed) web.evaluateJavascript(script, null) } }
     private lateinit var link: AgentLink
+    @Volatile private var iccUnlockedUntil = 0L
+    private val iccRequestRunning = java.util.concurrent.atomic.AtomicBoolean()
     private lateinit var stream: AgentStream
     private var scanPairingButton: Button? = null
     @Volatile private var resumed = false
@@ -550,6 +552,11 @@ class MainActivity : Activity(), SensorEventListener {
     @Suppress("DEPRECATION")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 9022) {
+            iccUnlockedUntil = if (resultCode == RESULT_OK) SystemClock.elapsedRealtime() + 110_000 else 0L
+            web.evaluateJavascript("window.onIccOperatorUnlock?.(${resultCode == RESULT_OK})", null)
+            return
+        }
         if (requestCode != 9021 || resultCode != RESULT_OK) return
         val scanned = data?.getStringExtra("phonebox-pair-text")?.takeIf { it.length <= 1024 }
         val parsed = scanned?.let { AgentLink.PairLink.parse(android.net.Uri.parse(it)) }
@@ -908,6 +915,60 @@ class MainActivity : Activity(), SensorEventListener {
 
     inner class Bridge {
         private fun ok(key: String) = key == bridgeKey
+
+        @JavascriptInterface
+        fun iccEnrollment(key: String): String {
+            if (!ok(key) || !BuildConfig.REMOTE_VARIANT || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return ""
+            if (!getSystemService(KeyguardManager::class.java).isDeviceSecure) return ""
+            return runCatching { IccOperatorKey.enrollment() }.getOrDefault("")
+        }
+
+        @Suppress("DEPRECATION")
+        @JavascriptInterface
+        fun iccUnlock(key: String) {
+            if (!ok(key) || !BuildConfig.REMOTE_VARIANT || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+            runOnUiThread {
+                val prompt = getSystemService(KeyguardManager::class.java)
+                    .createConfirmDeviceCredentialIntent("ICC · управление", "Подтвердите вход оператора")
+                if (prompt != null) startActivityForResult(prompt, 9022)
+                else web.evaluateJavascript("window.onIccOperatorUnlock?.(false)", null)
+            }
+        }
+
+        @JavascriptInterface
+        fun iccRequest(key: String, callback: Int, id: String, target: String, action: String): Boolean {
+            if (!ok(key) || !BuildConfig.REMOTE_VARIANT || Build.VERSION.SDK_INT < Build.VERSION_CODES.R || callback <= 0)
+                return false
+            val catalog = id.isEmpty() && target.isEmpty() && action.isEmpty()
+            val label = Regex("[a-z0-9][a-z0-9-]{0,63}")
+            if (!catalog && (!id.matches(Regex("[a-f0-9]{32}")) || !target.matches(label) || !action.matches(label)))
+                return false
+            if (!iccRequestRunning.compareAndSet(false, true)) return false
+            val body = if (catalog) null else JSONObject().put("id", id).put("target", target).put("code", action)
+                .toString().toByteArray(Charsets.UTF_8)
+            Thread({
+                val response = try {
+                    val pc = link.activePc()?.takeIf { it.remote }
+                    when {
+                        pc == null -> 503 to ""
+                        SystemClock.elapsedRealtime() >= iccUnlockedUntil ||
+                            getSystemService(KeyguardManager::class.java).isDeviceLocked -> 401 to ""
+                        else -> IccOperatorKey.exchange(link, pc, body)
+                    }
+                } catch (_: android.security.keystore.UserNotAuthenticatedException) {
+                    401 to ""
+                } catch (_: Exception) {
+                    503 to ""
+                } finally {
+                    iccRequestRunning.set(false)
+                }
+                runOnUiThread {
+                    if (!isDestroyed) web.evaluateJavascript(
+                        "window.onIccOperatorReply?.($callback,${response.first},${JSONObject.quote(response.second)})", null)
+                }
+            }, "icc-operator-request").start()
+            return true
+        }
 
         /** The phone's-music calls do nothing while its switch is off, keyed or not. */
         private fun phoneMediaOn() = BridgePrefs.phoneMediaEnabled(applicationContext)
