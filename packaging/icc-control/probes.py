@@ -189,7 +189,7 @@ def host_probe():
 
 def apt_candidates():
     env = {"LC_ALL": "C", "PATH": "/usr/bin:/bin", "DEBIAN_FRONTEND": "noninteractive"}
-    result = subprocess.run(["/usr/bin/apt-get", "-s", "--no-download", "-o", "Debug::NoLocking=1", "upgrade"],
+    result = subprocess.run(["/usr/bin/apt-get", "--simulate", "-o", "Debug::NoLocking=1", "upgrade"],
                             capture_output=True, text=True, timeout=18, env=env)
     if result.returncode:
         raise OperationUnavailable
