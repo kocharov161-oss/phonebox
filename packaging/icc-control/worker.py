@@ -8,6 +8,7 @@ import socketserver
 import struct
 
 from actions import action_available, action_catalog, registered
+from laboratory_pilot import operation as laboratory_operation
 from operations import OperationConflict, OperationForbidden, OperationJournal, OperationUnavailable, observation_catalog
 from probes import read_probe_catalog
 
@@ -25,7 +26,7 @@ def dispatch(journal, envelope, uid=None):
     if envelope["method"] == "GET" and envelope["request"] is None:
         if not journal.is_authorized(device):
             return 403, {}
-        return 200, dict(operations=journal.catalog(), entries=journal.recent(device))
+        return 200, dict(operations=journal.catalog(device), entries=journal.recent(device))
     if envelope["method"] != "POST":
         return 422, {}
     request = envelope["request"]
@@ -88,8 +89,21 @@ def main():
         catalogue += action_catalog()
     except (OSError, ValueError, RuntimeError, KeyError, TypeError):
         print("ICC owner policy unavailable; read-only operations enabled", flush=True)
+    def delegated():
+        operation = laboratory_operation()
+        if operation is None:
+            return None
+        try:
+            targets = json.loads(registry.read_bytes())["targets"]
+            if any(target.get("id") == operation.target and target.get("kind") == "ssh"
+                   and target.get("lifecycle") == "active" for target in targets):
+                return operation
+        except (OSError, ValueError, KeyError, AttributeError, TypeError):
+            pass
+        return None
+
     journal = OperationJournal(Path("/var/lib/icc-control/operations.db"), catalogue, is_authorized=registered,
-                               action_available=action_available)
+                               action_available=action_available, delegated_operation=delegated)
     try:
         with socketserver.ThreadingUnixStreamServer("", Handler, bind_and_activate=False) as server:
             server.socket.close()
