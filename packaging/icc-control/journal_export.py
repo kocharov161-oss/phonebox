@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import time
 
-from actions import DOCKER_INVENTORY, observed_containers
+from actions import CAPABILITIES, observed_capabilities
 
 
 UNITS = ("icc-control.service", "icc-collector.service", "icc-prometheus.service", "phonebox-remote.service")
@@ -32,9 +32,9 @@ def main():
     store(Path("/run/icc-journal/summary.json"),
           dict(observed=time.time(), status="События разрешённых служб за 24 часа", events=entries))
     try:
-        store(DOCKER_INVENTORY, observed_containers())
+        store(CAPABILITIES, observed_capabilities())
     except (OSError, TypeError, ValueError, KeyError):
-        store(DOCKER_INVENTORY, dict(observed=time.time(), ids=[]))
+        store(CAPABILITIES, dict(observed=time.time(), bindings=[]))
 
 
 def store(output, value):

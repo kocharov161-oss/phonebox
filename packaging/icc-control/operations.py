@@ -40,9 +40,10 @@ class Operation:
 
 
 class OperationJournal:
-    def __init__(self, path: Path, operations: list[Operation], is_authorized=lambda _: True):
+    def __init__(self, path: Path, operations: list[Operation], is_authorized=lambda _: True, action_available=lambda _: True):
         self.path = path
         self.is_authorized = is_authorized
+        self.action_available = action_available
         self.operations = {(op.target, op.code): op for op in operations}
         if len(self.operations) != len(operations) or any(
             not ID.fullmatch(op.target) or not ID.fullmatch(op.code) for op in operations
@@ -85,7 +86,7 @@ class OperationJournal:
 
     def catalog(self):
         return [dict(target=op.target, code=op.code, name=op.name, category=op.category, risk=op.risk)
-                for op in self.operations.values()]
+                for op in self.operations.values() if op.risk == "read" or self.action_available(op)]
 
     def request(self, actor: str, request_id: str, target: str, code: str):
         if not isinstance(request_id, str) or not REQUEST_ID.fullmatch(request_id) or any(
@@ -106,6 +107,8 @@ class OperationJournal:
             if op is None:
                 raise OperationUnavailable("Unknown operation")
             if op.risk != "read":
+                if not self.action_available(op):
+                    raise OperationForbidden
                 if db.execute("SELECT COUNT(*) FROM operation WHERE state = 'awaiting-approval'").fetchone()[0] >= 12:
                     raise OperationConflict("Approval queue is full")
                 db.execute("""INSERT INTO operation (id, actor, target, code, name, state, created)
@@ -175,7 +178,7 @@ class OperationJournal:
         op = self.operations.get((target, code))
         if (not op or op.risk == "read" or op.binding != binding or critical is not (op.risk == "critical")
                 or type(deadline) is not int or not now < deadline <= now + APPROVAL_WINDOW
-                or not self.is_authorized(actor)):
+                or not self.is_authorized(actor) or not self.action_available(op)):
             raise OperationForbidden
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")

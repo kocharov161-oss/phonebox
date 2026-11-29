@@ -21,7 +21,7 @@ KEYS = Path("/etc/icc-control/operators")
 REGISTRY = Path("/etc/icc/registry.json")
 BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
 SOCKET = "/run/icc-control.sock"
-DOCKER_INVENTORY = Path("/run/icc-journal/docker.json")
+CAPABILITIES = Path("/run/icc-journal/capabilities.json")
 UNIT = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.@-]{0,95}\.service\Z")
 HEX64 = re.compile(r"[a-f0-9]{64}\Z")
 PROTECTED_UNITS = {
@@ -106,14 +106,19 @@ def parse_rule(target, machine, item):
 
 
 def capability_exists(rule):
-    if rule.action.startswith("docker-"):
+    if os.geteuid() != 0:
         try:
-            if not trusted(DOCKER_INVENTORY) or DOCKER_INVENTORY.stat().st_size > 4096:
+            if not trusted(CAPABILITIES) or CAPABILITIES.stat().st_size > 4096:
                 return False
-            inventory = json.loads(DOCKER_INVENTORY.read_bytes())
-            return 0 <= time.time() - inventory["observed"] <= 300 and rule.resource in inventory["ids"]
+            inventory = json.loads(CAPABILITIES.read_bytes())
+            return 0 <= time.time() - inventory["observed"] <= 300 and rule.binding in inventory["bindings"]
         except (OSError, ValueError, TypeError, KeyError):
             return False
+    if rule.action.startswith("docker-"):
+        if not shutil.which("docker"):
+            return False
+        docker_state(rule.resource)
+        return True
     if not shutil.which("systemctl"):
         return False
     if rule.action == "reboot":
@@ -131,6 +136,14 @@ def capability_exists(rule):
 def action_catalog():
     return [Operation(rule.target, rule.code, rule.name, rule.category, None, rule.risk, rule.binding)
             for rule in rules().values()]
+
+
+def action_available(operation):
+    try:
+        rule = rules(check=False).get(operation.code)
+        return bool(rule and rule.target == operation.target and rule.binding == operation.binding and capability_exists(rule))
+    except (OSError, ValueError, TypeError, KeyError):
+        return False
 
 
 def command(*argv, timeout=8):
@@ -169,16 +182,15 @@ def docker_state(container):
     return state, generation
 
 
-def observed_containers():
-    identifiers = {rule.resource for rule in rules(check=False).values() if rule.action.startswith("docker-")}
+def observed_capabilities():
     found = []
-    for identifier in sorted(identifiers):
+    for rule in rules(check=False).values():
         try:
-            docker_state(identifier)
-            found.append(identifier)
+            if capability_exists(rule):
+                found.append(rule.binding)
         except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired):
             continue
-    return dict(observed=time.time(), ids=found)
+    return dict(observed=time.time(), bindings=found)
 
 
 def backup_binding_matches():

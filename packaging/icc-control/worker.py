@@ -7,7 +7,7 @@ import socket
 import socketserver
 import struct
 
-from actions import action_catalog, registered
+from actions import action_available, action_catalog, registered
 from operations import OperationConflict, OperationForbidden, OperationJournal, OperationUnavailable, observation_catalog
 from probes import read_probe_catalog
 
@@ -88,7 +88,8 @@ def main():
         catalogue += action_catalog()
     except (OSError, ValueError, RuntimeError, KeyError, TypeError):
         print("ICC owner policy unavailable; read-only operations enabled", flush=True)
-    journal = OperationJournal(Path("/var/lib/icc-control/operations.db"), catalogue, is_authorized=registered)
+    journal = OperationJournal(Path("/var/lib/icc-control/operations.db"), catalogue, is_authorized=registered,
+                               action_available=action_available)
     try:
         with socketserver.ThreadingUnixStreamServer("", Handler, bind_and_activate=False) as server:
             server.socket.close()
