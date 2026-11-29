@@ -34,8 +34,8 @@ android {
                 dimension = "distribution"
                 applicationIdSuffix = ".remote"
                 minSdk = 24
-                versionCode = 5307
-                versionNameSuffix = "-remote.7"
+                versionCode = 5308
+                versionNameSuffix = "-remote.8"
                 buildConfigField("boolean", "REMOTE_VARIANT", "true")
                 manifestPlaceholders["phoneboxLabel"] = "PhoneBox Remote"
                 manifestPlaceholders["phoneboxScheme"] = "phonebox-remote"

@@ -52,12 +52,12 @@ jobs:
           cd android
           ./gradlew --no-daemon :app:testRemoteReleaseUnitTest :app:lintRemoteRelease :app:assembleRemoteRelease
           mkdir -p ../dist/android
-          cp app/build/outputs/apk/remote/release/app-remote-release.apk ../dist/android/PhoneBox-Remote-0.9.32-r7.apk
+          cp app/build/outputs/apk/remote/release/app-remote-release.apk ../dist/android/PhoneBox-Remote-0.9.32-r8.apk
           tool="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n1)"
           cd ../dist/android
-          "$tool" verify --verbose --print-certs PhoneBox-Remote-0.9.32-r7.apk | tee signer.txt
+          "$tool" verify --verbose --print-certs PhoneBox-Remote-0.9.32-r8.apk | tee signer.txt
           grep -qi '390eb04607f44780db5fa00d6192ee193b5c05ba34c0cd7aaaeeae2f2fbc844e' signer.txt
-          sha256sum PhoneBox-Remote-0.9.32-r7.apk > SHA256SUMS
+          sha256sum PhoneBox-Remote-0.9.32-r8.apk > SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: phonebox-remote-android

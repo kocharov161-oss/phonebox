@@ -1,0 +1,19 @@
+[Unit]
+Description=Publish metadata from the allowed ICC journal units
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -B /opt/icc-control/journal_export.py
+RuntimeDirectory=icc-journal
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX
+UMask=0077
+MemoryMax=64M
+TimeoutStartSec=15

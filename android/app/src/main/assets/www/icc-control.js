@@ -7,18 +7,23 @@ const categories = {
 const states = {
   queued: 'В очереди', running: 'Выполняется', succeeded: 'Результат получен', failed: 'Ошибка',
   interrupted: 'Выполнение прервано',
+  'awaiting-approval': 'Ожидает подтверждения владельца', expired: 'Срок запроса истёк', issued: 'Команда принята',
 };
 
 const errorLabels = {
   'worker-restarted': 'Исполнитель перезапустился', 'worker-unavailable': 'Исполнитель недоступен',
   'observation-unavailable': 'Нет записи наблюдения', 'operation-failed': 'Ошибка при чтении данных',
   'result-too-large': 'Ответ превышает допустимый объём',
+  'authorization-expired': 'Допуск отозван или истёк', 'reboot-unverified': 'Загрузка после команды не подтверждена',
+  'owner-execution-failed': 'Исполнение или его результат не подтверждены',
 };
 
 const labels = {
   observed: 'Время наблюдения', status: 'Статус', http: 'HTTP', latency: 'Время ответа',
   cpu: 'CPU', memory: 'Всего RAM', available: 'Доступно RAM', uptime: 'Аптайм',
   collectionSeconds: 'Длительность опроса', snapshot: 'Последний снимок', readable: 'Репозиторий',
+  interface: 'Интерфейс маршрута', routeType: 'Тип маршрута', tls: 'Проверка TLS', tcp: 'Проверка TCP',
+  load1: 'Нагрузка за минуту', total: 'Обновления по индексам', metadataAt: 'Дата индексов APT',
 };
 
 const number = value => value.toLocaleString('ru-RU', { maximumFractionDigits: 2 });
@@ -76,12 +81,13 @@ export function createIccControl({ el, element, group, row, empty, makeButton, t
       const value = result[key];
       if (value == null) return row(label, '—');
       switch (key) {
-        case 'snapshot': case 'observed': return row(label, date(value));
+        case 'snapshot': case 'observed': case 'metadataAt': return row(label, date(value));
         case 'cpu': return row(label, `${number(value)} %`);
         case 'latency': case 'collectionSeconds': return row(label, `${number(value * 1000)} мс`);
         case 'memory': case 'available': return row(label, `${number(value / 2**30)} ГиБ`);
         case 'uptime': return row(label, `${number(value / 3600)} ч`);
         case 'readable': return row(label, value === 1 ? 'Снимок найден' : 'Нет подтверждения');
+        case 'tcp': case 'tls': return row(label, value ? 'Пройдена' : 'Нет подтверждения');
         default: return row(label, String(value));
       }
     });
@@ -91,8 +97,10 @@ export function createIccControl({ el, element, group, row, empty, makeButton, t
       `↓ ${traffic(link.rx)} · ↑ ${traffic(link.tx)} · дропы ${link.drops ?? '—'}`));
     const tunnels = (result.tunnels || []).map(tunnel => row(tunnel.name,
       `↓ ${traffic(tunnel.rx)} · ↑ ${traffic(tunnel.tx)}`));
+    const events = (result.events || []).map(event => row(event.unit, `${date(event.time)} · приоритет ${event.priority}`));
+    const packages = (result.packages || []).map(item => row(item.name, item.version));
     return element('div', '', result.fresh === false ? empty('Наблюдение отсутствует или устарело') : null,
-      ...values, ...services, ...interfaces, ...tunnels);
+      ...values, ...services, ...interfaces, ...tunnels, ...events, ...packages);
   }
 
   function render() {
@@ -114,15 +122,16 @@ export function createIccControl({ el, element, group, row, empty, makeButton, t
     }
     chooser.value = selected;
     chooser.onchange = () => { selected = chooser.value; render(); };
-    const actions = operations.filter(op => op.target === selected && op.risk === 'read');
+    const actions = operations.filter(op => op.target === selected && ['read', 'change', 'critical'].includes(op.risk));
     const actionRows = actions.map(op => {
-      const run = makeButton('Выполнить', () => submit({ target: op.target, code: op.code,
+      const run = makeButton(op.risk === 'read' ? 'Выполнить' : 'Запросить', () => submit({ target: op.target, code: op.code,
         id: Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join(''),
       }), 'icc-control-run');
-      run.disabled = !!pending || entries.some(item => item.target === selected && busy(item.state));
+      run.disabled = refreshing || !!pending || entries.some(item => item.target === selected && busy(item.state));
       run.setAttribute('aria-label', op.name);
       return element('div', 'icc-control-action', element('div', '', el('strong', '', op.name),
-        el('small', '', categories[op.category] || op.category)), run);
+        el('small', '', [categories[op.category] || op.category, op.risk === 'critical' ? 'Критическое действие' :
+          op.risk === 'change' ? 'Требует подтверждения владельца' : ''].filter(Boolean).join(' · '))), run);
     });
     const openEntries = new Set(Array.from(workspace.querySelectorAll('details[open]'), details => details.dataset.operation));
     const history = entries.map(record => {
@@ -133,6 +142,7 @@ export function createIccControl({ el, element, group, row, empty, makeButton, t
         el('small', '', `${byId.get(record.target)?.name || record.target} · ${date(record.created)}`)),
         el('span', '', states[record.state] || record.state)),
       row('Продолжительность', Number.isFinite(record.duration) ? `${number(record.duration)} с` : '—'));
+      if (record.state === 'awaiting-approval') details.append(row('Номер заявки', record.id));
       if (record.error) details.append(row('Ошибка', errorLabels[record.error] || 'Ошибка исполнения', 'bad'));
       const result = resultView(record);
       if (result) details.append(result);
@@ -194,7 +204,7 @@ export function createIccControl({ el, element, group, row, empty, makeButton, t
   }
 
   async function submit(request) {
-    if (submitting) return;
+    if (submitting || refreshing) return;
     revision++;
     pending = request;
     submitting = true;

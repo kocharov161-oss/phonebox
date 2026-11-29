@@ -1,21 +1,30 @@
-"""Read-only ICC worker behind the systemd-activated local socket."""
+"""Unprivileged ICC worker behind the systemd-activated local socket."""
 
 import json
 from pathlib import Path
 import re
 import socket
 import socketserver
+import struct
 
-from operations import OperationConflict, OperationJournal, OperationUnavailable, observation_catalog
+from actions import action_catalog, registered
+from operations import OperationConflict, OperationForbidden, OperationJournal, OperationUnavailable, observation_catalog
+from probes import read_probe_catalog
 
 
-def dispatch(journal, envelope):
+def dispatch(journal, envelope, uid=None):
+    if isinstance(envelope, dict) and "owner" in envelope:
+        if uid != 0:
+            return 403, {}
+        return owner_request(journal, envelope)
     if not isinstance(envelope, dict) or set(envelope) != {"device", "method", "request"}:
         return 422, {}
     device = envelope["device"]
     if not isinstance(device, str) or not re.fullmatch(r"[a-f0-9]{64}", device):
         return 403, {}
     if envelope["method"] == "GET" and envelope["request"] is None:
+        if not journal.is_authorized(device):
+            return 403, {}
         return 200, dict(operations=journal.catalog(), entries=journal.recent(device))
     if envelope["method"] != "POST":
         return 422, {}
@@ -26,8 +35,30 @@ def dispatch(journal, envelope):
         return 200, journal.request(device, request["id"], request["target"], request["code"])
     except OperationConflict:
         return 409, {}
+    except OperationForbidden:
+        return 403, {}
     except (OperationUnavailable, ValueError):
         return 422, {}
+
+
+def owner_request(journal, envelope):
+    try:
+        args = {key: value for key, value in envelope.items() if key != "owner"}
+        if envelope["owner"] == "claim" and set(args) == {"actor", "id", "target", "code", "binding", "deadline", "critical"}:
+            args["request_id"] = args.pop("id")
+            journal.owner_claim(**args)
+        elif envelope["owner"] == "finish" and set(args) == {"id", "state", "result", "error"}:
+            args["request_id"] = args.pop("id")
+            journal.owner_finish(**args)
+        else:
+            return 422, {}
+    except OperationForbidden:
+        return 403, {}
+    except OperationConflict:
+        return 409, {}
+    except (ValueError, TypeError):
+        return 422, {}
+    return 200, {}
 
 
 class Handler(socketserver.StreamRequestHandler):
@@ -37,7 +68,8 @@ class Handler(socketserver.StreamRequestHandler):
             data = self.rfile.read(1025)
             if len(data) > 1024:
                 return
-            status, body = dispatch(self.server.journal, json.loads(data))
+            _, uid, _ = struct.unpack("3i", self.request.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+            status, body = dispatch(self.server.journal, json.loads(data), uid)
         except (ValueError, TypeError):
             status, body = 422, {}
         except Exception:
@@ -51,7 +83,12 @@ class Handler(socketserver.StreamRequestHandler):
 def main():
     registry = Path("/etc/icc/registry.json")
     panel = Path("/run/icc-view/panel.json")
-    journal = OperationJournal(Path("/var/lib/icc-control/operations.db"), observation_catalog(registry, panel))
+    catalogue = observation_catalog(registry, panel) + read_probe_catalog(registry, Path("/run/icc-journal/summary.json"))
+    try:
+        catalogue += action_catalog()
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError):
+        print("ICC owner policy unavailable; read-only operations enabled", flush=True)
+    journal = OperationJournal(Path("/var/lib/icc-control/operations.db"), catalogue, is_authorized=registered)
     try:
         with socketserver.ThreadingUnixStreamServer("", Handler, bind_and_activate=False) as server:
             server.socket.close()

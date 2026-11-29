@@ -13,6 +13,7 @@ from pathlib import Path
 
 ID = re.compile(r"[a-z0-9][a-z0-9-]{0,63}\Z")
 REQUEST_ID = re.compile(r"[a-f0-9]{32}\Z")
+APPROVAL_WINDOW = 900
 
 
 class OperationUnavailable(Exception):
@@ -23,18 +24,25 @@ class OperationConflict(Exception):
     """A request ID was reused for a different operation or a target is busy."""
 
 
+class OperationForbidden(Exception):
+    """The operator, capability or approval is no longer valid."""
+
+
 @dataclass(frozen=True)
 class Operation:
     target: str
     code: str
     name: str
     category: str
-    perform: Callable[[], dict]
+    perform: Callable[[], dict] | None
+    risk: str = "read"
+    binding: str | None = None
 
 
 class OperationJournal:
-    def __init__(self, path: Path, operations: list[Operation]):
+    def __init__(self, path: Path, operations: list[Operation], is_authorized=lambda _: True):
         self.path = path
+        self.is_authorized = is_authorized
         self.operations = {(op.target, op.code): op for op in operations}
         if len(self.operations) != len(operations) or any(
             not ID.fullmatch(op.target) or not ID.fullmatch(op.code) for op in operations
@@ -51,11 +59,15 @@ class OperationJournal:
                 CREATE UNIQUE INDEX IF NOT EXISTS busy_target ON operation(target)
                     WHERE state IN ('queued', 'running');
                 CREATE INDEX IF NOT EXISTS operation_actor_time ON operation(actor, created DESC);
+                CREATE TABLE IF NOT EXISTS operation_approval (
+                    id TEXT PRIMARY KEY, binding TEXT NOT NULL, approved REAL, deadline REAL
+                );
                 """)
             db.execute("""
                 UPDATE operation SET state = 'interrupted', finished = ?, error = 'worker-restarted'
                  WHERE state IN ('queued', 'running')
                 """, (time.time(),))
+            self._reconcile_boot(db)
         self.workers = ThreadPoolExecutor(max_workers=2, thread_name_prefix="icc-operation")
 
     @contextmanager
@@ -72,7 +84,7 @@ class OperationJournal:
         self.workers.shutdown(wait=True)
 
     def catalog(self):
-        return [dict(target=op.target, code=op.code, name=op.name, category=op.category, risk="read")
+        return [dict(target=op.target, code=op.code, name=op.name, category=op.category, risk=op.risk)
                 for op in self.operations.values()]
 
     def request(self, actor: str, request_id: str, target: str, code: str):
@@ -80,8 +92,11 @@ class OperationJournal:
             not isinstance(value, str) or not ID.fullmatch(value) for value in (actor, target, code)
         ):
             raise ValueError("Invalid operation identity")
+        if not self.is_authorized(actor):
+            raise OperationForbidden
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
+            self._expire_proposals(db)
             found = db.execute("SELECT * FROM operation WHERE id = ?", (request_id,)).fetchone()
             if found is not None:
                 if (found["actor"], found["target"], found["code"]) != (actor, target, code):
@@ -90,6 +105,14 @@ class OperationJournal:
             op = self.operations.get((target, code))
             if op is None:
                 raise OperationUnavailable("Unknown operation")
+            if op.risk != "read":
+                if db.execute("SELECT COUNT(*) FROM operation WHERE state = 'awaiting-approval'").fetchone()[0] >= 12:
+                    raise OperationConflict("Approval queue is full")
+                db.execute("""INSERT INTO operation (id, actor, target, code, name, state, created)
+                             VALUES (?, ?, ?, ?, ?, 'awaiting-approval', ?)""",
+                           (request_id, actor, target, code, op.name, time.time()))
+                db.execute("INSERT INTO operation_approval (id,binding) VALUES (?,?)", (request_id, op.binding))
+                return self._public(db.execute("SELECT * FROM operation WHERE id=?", (request_id,)).fetchone())
             if db.execute("SELECT COUNT(*) FROM operation WHERE state IN ('queued', 'running')").fetchone()[0] >= 8:
                 raise OperationConflict("Operation queue is full")
             try:
@@ -100,16 +123,19 @@ class OperationJournal:
             except sqlite3.IntegrityError as error:
                 raise OperationConflict("Target is busy") from error
         try:
-            self.workers.submit(self._perform, request_id, op)
+            self.workers.submit(self._perform, actor, request_id, op)
         except RuntimeError:
             self._finish(request_id, "interrupted", None, "worker-unavailable")
         return self.get(actor, request_id)
 
-    def _perform(self, request_id: str, op: Operation):
+    def _perform(self, actor: str, request_id: str, op: Operation):
         with self._connect() as db:
             db.execute("UPDATE operation SET state = 'running', started = ? WHERE id = ?",
                        (time.time(), request_id))
         try:
+            if not self.is_authorized(actor):
+                self._finish(request_id, "failed", None, "authorization-expired")
+                return
             result = json.dumps(op.perform(), ensure_ascii=False, allow_nan=False)
             if len(result.encode()) > 12_288:
                 self._finish(request_id, "failed", None, "result-too-large")
@@ -132,15 +158,81 @@ class OperationJournal:
 
     def recent(self, actor: str):
         with self._connect() as db:
+            self._expire_proposals(db)
             rows = db.execute("SELECT * FROM operation WHERE actor = ? ORDER BY created DESC LIMIT 30", (actor,)).fetchall()
         return [self._public(row) for row in rows]
 
     @staticmethod
+    def _expire_proposals(db):
+        now = time.time()
+        db.execute("""UPDATE operation SET state='expired', finished=?, error='authorization-expired'
+                      WHERE state='awaiting-approval' AND created <= ?""", (now, now - APPROVAL_WINDOW))
+        db.execute("""UPDATE operation SET state='interrupted',error='reboot-unverified'
+                      WHERE state='issued' AND finished <= ?""", (now - APPROVAL_WINDOW,))
+
+    def owner_claim(self, actor, request_id, target, code, binding, deadline, critical):
+        now = time.time()
+        op = self.operations.get((target, code))
+        if (not op or op.risk == "read" or op.binding != binding or critical is not (op.risk == "critical")
+                or type(deadline) is not int or not now < deadline <= now + APPROVAL_WINDOW
+                or not self.is_authorized(actor)):
+            raise OperationForbidden
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            entry = db.execute("""SELECT operation.*, operation_approval.binding FROM operation
+                                  JOIN operation_approval USING(id) WHERE id=?""", (request_id,)).fetchone()
+            if (entry is None or (entry["actor"], entry["target"], entry["code"], entry["binding"])
+                    != (actor, target, code, binding) or not now < deadline <= entry["created"] + APPROVAL_WINDOW):
+                raise OperationForbidden
+            if entry["state"] != "awaiting-approval":
+                raise OperationConflict("Approval has already been handled")
+            if db.execute("SELECT 1 FROM operation WHERE target=? AND state='issued' LIMIT 1", (target,)).fetchone():
+                raise OperationConflict("Reboot is not yet verified")
+            try:
+                db.execute("UPDATE operation SET state='running', started=? WHERE id=?", (now, request_id))
+            except sqlite3.IntegrityError as error:
+                raise OperationConflict("Target is busy") from error
+            db.execute("UPDATE operation_approval SET approved=?, deadline=? WHERE id=?", (now, deadline, request_id))
+
+    def owner_finish(self, request_id, state, result, error):
+        if state not in ("succeeded", "failed", "issued") or (result is not None and not isinstance(result, dict)):
+            raise ValueError("Invalid operation result")
+        encoded = json.dumps(result, ensure_ascii=False, allow_nan=False) if result is not None else None
+        if encoded is not None and len(encoded.encode()) > 12_288:
+            raise ValueError("Invalid operation result")
+        with self._connect() as db:
+            found = db.execute("""UPDATE operation SET state=?,finished=?,result=?,error=?
+                                  WHERE id=? AND state IN ('running','issued')
+                                  AND id IN (SELECT id FROM operation_approval WHERE approved IS NOT NULL)""",
+                               (state, time.time(), encoded, error, request_id)).rowcount
+            if found != 1:
+                raise OperationConflict("No approved operation is running")
+
+    @staticmethod
     def _public(row):
+        result = json.loads(row["result"]) if row["result"] is not None else None
+        if isinstance(result, dict):
+            result.pop("previousBoot", None)
         return dict(id=row["id"], target=row["target"], code=row["code"], name=row["name"], state=row["state"],
                     created=row["created"], duration=max(0, row["finished"] - row["started"])
                     if row["finished"] is not None and row["started"] is not None else None,
-                    result=json.loads(row["result"]) if row["result"] is not None else None, error=row["error"])
+                    result=result, error=row["error"])
+
+    @staticmethod
+    def _reconcile_boot(db):
+        path = Path("/proc/sys/kernel/random/boot_id")
+        if not path.is_file():
+            return
+        boot = path.read_text().strip()
+        rows = db.execute("SELECT id,result,finished FROM operation WHERE state='issued'").fetchall()
+        for row in rows:
+            now = time.time()
+            previous = json.loads(row["result"] or "{}").get("previousBoot")
+            if previous and previous != boot and 0 < now - row["finished"] < APPROVAL_WINDOW:
+                db.execute("UPDATE operation SET state='succeeded',result=? WHERE id=?",
+                           (json.dumps(dict(status="Подтверждён новый цикл загрузки", observed=now)), row["id"]))
+            elif now - row["finished"] >= APPROVAL_WINDOW:
+                db.execute("UPDATE operation SET state='interrupted',error='reboot-unverified' WHERE id=?", (row["id"],))
 
 
 def observation_catalog(registry_path: Path, panel_path: Path):

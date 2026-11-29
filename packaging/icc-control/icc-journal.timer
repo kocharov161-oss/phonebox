@@ -1,0 +1,9 @@
+[Unit]
+Description=Refresh the filtered ICC journal metadata
+
+[Timer]
+OnBootSec=45
+OnUnitActiveSec=2min
+
+[Install]
+WantedBy=timers.target
