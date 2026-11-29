@@ -50,7 +50,9 @@ def current(targets, results, counters, previous, events, now, statuses):
             gpuWatts=values.get("gpu_power_watts"), links=link_data, wan=interface,
             rx=values.get("receive_bytes_per_second"), tx=values.get("transmit_bytes_per_second"),
             latency=values.get("collection_duration_seconds"),
-            services=[{"name": s, "up": values.get(("service_active","unit",s))} for s in target.get("services",[])],
+            services=[{"name": s, "up": values.get(("service_active","unit",s))} for s in target.get("services",[])]
+                     + [{"name":"Контейнер Docker · "+ident[:12],"up":1}
+                        for ident in prev.get("containers",[]) if values and re.fullmatch(r"[a-f0-9]{64}",ident)],
             tunnels=[{"name": t, "rx": values.get(("tunnel_receive_bytes_total","interface",t)),
                       "tx": values.get(("tunnel_transmit_bytes_total","interface",t))} for t in target.get("tunnels",[])],
             backup=dict(readable=values.get("backup_repository_readable"), last=values.get("backup_last_snapshot_seconds"),

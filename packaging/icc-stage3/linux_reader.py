@@ -3,6 +3,7 @@
 
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 
@@ -76,6 +77,15 @@ def read():
                 services[fields[0]] = fields[2]
     except (OSError, subprocess.SubprocessError):
         pass
+    containers = []
+    try:
+        scopes = subprocess.run(
+            ["/usr/bin/systemctl", "list-units", "--type=scope", "--state=running", "--no-legend",
+             "--plain", "--no-pager", "docker-*.scope"],
+            capture_output=True, text=True, timeout=2, check=True)
+        containers = sorted(set(re.findall(r"^docker-([a-f0-9]{64})\.scope\s", scopes.stdout, re.MULTILINE)))[:32]
+    except (OSError, subprocess.SubprocessError):
+        pass
     health = {}
     try:
         path = Path("/var/lib/icc-health/status.json")
@@ -101,7 +111,7 @@ def read():
         "temperatures": temperatures, "temperature_labels": temperature_labels,
         "interface_meta": interface_meta, "cpu_frequency_hertz": hz * 1000 if hz is not None else None,
         "gpu_frequency_hertz": gpu_hz, "gpu_power_watts": gpu_watts,
-        "gpus": gpus, "services": services, "health": health,
+        "gpus": gpus, "services": services, "health": health, "containers": containers,
     }
 
 
