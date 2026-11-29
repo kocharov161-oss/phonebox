@@ -4,6 +4,7 @@ import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import android.util.Log
 import androidx.annotation.RequiresApi
 import org.json.JSONObject
 import java.security.KeyPairGenerator
@@ -11,6 +12,8 @@ import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.Signature
 import java.security.spec.ECGenParameterSpec
+
+internal const val ICC_OPERATOR_LOG_TAG = "IccOperator"
 
 @RequiresApi(Build.VERSION_CODES.R)
 internal object IccOperatorKey {
@@ -39,6 +42,7 @@ internal object IccOperatorKey {
         val device = digest(key.certificate.publicKey.encoded)
         val challenge = link.iccOperatorExchange(pc, "GET", true, null, mapOf("X-ICC-Device" to device))
         val envelope = challenge.body.use { it.readNBytesCompat(512).toString(Charsets.UTF_8) }
+        Log.i(ICC_OPERATOR_LOG_TAG, "challenge HTTP " + challenge.code)
         if (challenge.code != 200) return challenge.code to ""
         val nonce = JSONObject(envelope).getString("nonce")
         require(nonce.matches(Regex("[a-f0-9]{48}")))
@@ -48,11 +52,16 @@ internal object IccOperatorKey {
             initSign(key.privateKey)
             update(message.toByteArray(Charsets.UTF_8))
         }.sign()
+        Log.i(ICC_OPERATOR_LOG_TAG, "keystore signature created for " + method)
         val reply = link.iccOperatorExchange(pc, method, false, request, mapOf(
             "X-ICC-Device" to device, "X-ICC-Nonce" to nonce,
             "X-ICC-Signature" to Base64.encodeToString(signature, Base64.NO_WRAP),
         ))
-        return reply.body.use { reply.code to it.readNBytesCompat(512 * 1024).toString(Charsets.UTF_8) }
+        return reply.body.use {
+            val response = it.readNBytesCompat(512 * 1024).toString(Charsets.UTF_8)
+            Log.i(ICC_OPERATOR_LOG_TAG, "operations " + method + " HTTP " + reply.code)
+            reply.code to response
+        }
     }
 
     private fun digest(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes)

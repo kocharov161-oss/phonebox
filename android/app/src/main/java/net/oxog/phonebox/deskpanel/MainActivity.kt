@@ -82,6 +82,7 @@ class MainActivity : Activity(), SensorEventListener {
     private val dictation by lazy { Dictation(this) { script -> if (!destroyed) web.evaluateJavascript(script, null) } }
     private lateinit var link: AgentLink
     @Volatile private var iccUnlockedUntil = 0L
+    private var iccCredentialPending = false
     private val iccRequestRunning = java.util.concurrent.atomic.AtomicBoolean()
     private lateinit var stream: AgentStream
     private var scanPairingButton: Button? = null
@@ -553,8 +554,13 @@ class MainActivity : Activity(), SensorEventListener {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == 9022) {
-            iccUnlockedUntil = if (resultCode == RESULT_OK) SystemClock.elapsedRealtime() + 110_000 else 0L
-            web.evaluateJavascript("window.onIccOperatorUnlock?.(${resultCode == RESULT_OK})", null)
+            iccCredentialPending = false
+            val confirmed = resultCode == RESULT_OK
+            iccUnlockedUntil = if (confirmed) SystemClock.elapsedRealtime() + 110_000 else 0L
+            Log.i(ICC_OPERATOR_LOG_TAG, if (confirmed) "credential confirmed" else "credential interrupted")
+            if (hasWeb && !destroyed) {
+                web.evaluateJavascript("window.onIccOperatorUnlock?.($confirmed)", null)
+            }
             return
         }
         if (requestCode != 9021 || resultCode != RESULT_OK) return
@@ -928,10 +934,21 @@ class MainActivity : Activity(), SensorEventListener {
         fun iccUnlock(key: String) {
             if (!ok(key) || !BuildConfig.REMOTE_VARIANT || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
             runOnUiThread {
+                if (destroyed || iccCredentialPending) return@runOnUiThread
                 val prompt = getSystemService(KeyguardManager::class.java)
                     .createConfirmDeviceCredentialIntent("ICC · управление", "Подтвердите вход оператора")
-                if (prompt != null) startActivityForResult(prompt, 9022)
-                else web.evaluateJavascript("window.onIccOperatorUnlock?.(false)", null)
+                if (prompt != null) {
+                    try {
+                        iccCredentialPending = true
+                        startActivityForResult(prompt, 9022)
+                        Log.i(ICC_OPERATOR_LOG_TAG, "credential prompt opened")
+                        return@runOnUiThread
+                    } catch (_: android.content.ActivityNotFoundException) {
+                        iccCredentialPending = false
+                    }
+                }
+                Log.i(ICC_OPERATOR_LOG_TAG, "credential prompt unavailable")
+                web.evaluateJavascript("window.onIccOperatorUnlock?.(false)", null)
             }
         }
 
@@ -951,13 +968,21 @@ class MainActivity : Activity(), SensorEventListener {
                     val pc = link.activePc()?.takeIf { it.remote }
                     when {
                         pc == null -> 503 to ""
-                        SystemClock.elapsedRealtime() >= iccUnlockedUntil ||
-                            getSystemService(KeyguardManager::class.java).isDeviceLocked -> 401 to ""
+                        SystemClock.elapsedRealtime() >= iccUnlockedUntil -> {
+                            Log.i(ICC_OPERATOR_LOG_TAG, "local credential session inactive")
+                            401 to ""
+                        }
+                        getSystemService(KeyguardManager::class.java).isDeviceLocked -> {
+                            Log.i(ICC_OPERATOR_LOG_TAG, "device locked")
+                            401 to ""
+                        }
                         else -> IccOperatorKey.exchange(link, pc, body)
                     }
                 } catch (_: android.security.keystore.UserNotAuthenticatedException) {
+                    Log.i(ICC_OPERATOR_LOG_TAG, "keystore requires device credential")
                     401 to ""
                 } catch (_: Exception) {
+                    Log.i(ICC_OPERATOR_LOG_TAG, "operator exchange unavailable")
                     503 to ""
                 } finally {
                     iccRequestRunning.set(false)

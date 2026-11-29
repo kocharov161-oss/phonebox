@@ -73,6 +73,8 @@ export function createIccControl({ el, element, group, row, empty, makeButton, t
   let revision = 0;
   let refreshing = false;
   let submitting = false;
+  let credentialPending = false;
+  let refreshAfterCredential = false;
 
   function resultView(record) {
     const result = record.result;
@@ -150,8 +152,9 @@ export function createIccControl({ el, element, group, row, empty, makeButton, t
     });
     const refresh = makeButton('Обновить', update, 'icc-text-button');
     const retry = pending && !submitting && !accessCode ? makeButton('Повторить тот же запрос', () => submit(pending), 'icc-text-button') : null;
-    const unlock = transport.unlock && accessCode === 401 ? makeButton('Вход оператора', transport.unlock, 'icc-control-run') : null;
-    const enroll = transport.enroll && [401, 403, 412].includes(accessCode) ? makeButton('Код регистрации', () => {
+    const unlock = transport.unlock && accessCode === 401 && !credentialPending
+      ? makeButton('Вход оператора', requestCredential, 'icc-control-run') : null;
+    const enroll = transport.enroll && !credentialPending && [401, 403, 412].includes(accessCode) ? makeButton('Код регистрации', () => {
       enrollment = transport.enroll();
       if (!enrollment) message = 'Для регистрации нужна защищённая блокировка экрана Android';
       render();
@@ -166,9 +169,9 @@ export function createIccControl({ el, element, group, row, empty, makeButton, t
 
   function schedule() {
     clearTimeout(timer);
-    if (!view.isConnected || document.hidden) return;
+    if (!view.isConnected || document.hidden || credentialPending) return;
     if (entries.some(item => busy(item.state))) timer = setTimeout(update, 1500);
-    else if (transport.unlock && loaded) timer = setTimeout(update, 15_000);
+    else if (transport.unlock && accessCode === 0) timer = setTimeout(update, loaded ? 15_000 : 5000);
   }
 
   function clearAccess(statusCode) {
@@ -179,7 +182,8 @@ export function createIccControl({ el, element, group, row, empty, makeButton, t
   }
 
   async function update() {
-    if (!transport || refreshing || submitting || !view.isConnected) return;
+    if (!transport || refreshing || submitting || credentialPending || !view.isConnected) return;
+    refreshAfterCredential = false;
     refreshing = true;
     const viewedRevision = revision;
     try {
@@ -199,7 +203,8 @@ export function createIccControl({ el, element, group, row, empty, makeButton, t
     } finally {
       refreshing = false;
       render();
-      schedule();
+      if (refreshAfterCredential) update();
+      else schedule();
     }
   }
 
@@ -227,13 +232,32 @@ export function createIccControl({ el, element, group, row, empty, makeButton, t
     } finally {
       submitting = false;
       render();
-      schedule();
+      if (refreshAfterCredential) update();
+      else schedule();
     }
   }
 
+  function requestCredential() {
+    revision++;
+    credentialPending = true;
+    message = 'Введите код экрана в системном окне ICC. При блокировке телефона запрос прервётся.';
+    render();
+    transport.unlock();
+  }
+
   if (transport?.unlock) window.onIccOperatorUnlock = ok => {
+    credentialPending = false;
+    revision++;
+    refreshAfterCredential = ok;
+    if (ok) {
+      accessCode = 0;
+      message = 'Подтверждение принято. Загружается каталог операций.';
+    } else {
+      clearAccess(401);
+      message = 'Вход прерван. Снова откройте системное окно и подтвердите вход в нём.';
+    }
+    render();
     if (ok) update();
-    else { clearAccess(401); render(); }
   };
   if (transport?.unlock) document.addEventListener('visibilitychange', () => {
     if (!document.hidden && view.isConnected) update();
