@@ -5,10 +5,11 @@ using System.Text.Json;
 
 namespace PhoneBox.Agent;
 
-internal sealed class IccOperator(string keysDirectory, string socketPath)
+internal sealed class IccOperator(string keysDirectory, string socketPath, string? codexSocket = null)
 {
     internal const string ChallengePath = "/api/icc-control/challenge";
     internal const string OperationsPath = "/api/icc-control/operations";
+    internal const string CodexPath = "/api/icc-codex/request";
     private readonly object _lock = new();
     private readonly Dictionary<string, Challenge> _challenges = [];
     private readonly SemaphoreSlim _workers = new(4);
@@ -17,6 +18,7 @@ internal sealed class IccOperator(string keysDirectory, string socketPath)
 
     internal static bool Allows(string method, string path) =>
         (method, path) is ("GET", ChallengePath) or ("GET" or "POST", OperationsPath);
+    internal bool AllowsCodex(string method, string path) => codexSocket is not null && method == "POST" && path == CodexPath;
 
     internal async Task HandleAsync(HttpContext ctx, string method, string path)
     {
@@ -67,7 +69,7 @@ internal sealed class IccOperator(string keysDirectory, string socketPath)
             byte[] body = [];
             if (method == "POST")
             {
-                if (ctx.Request.ContentLength is not (>= 1 and <= 256) || !ctx.Request.HasJsonContentType())
+                if (ctx.Request.ContentLength is not >= 1 || ctx.Request.ContentLength > (path == CodexPath ? 182_000 : 256) || !ctx.Request.HasJsonContentType())
                 {
                     ctx.Response.StatusCode = 400;
                     return;
@@ -83,6 +85,12 @@ internal sealed class IccOperator(string keysDirectory, string socketPath)
             if (!Verify(ctx, key, challengeKey, method, path, body) || ReadPublicKey(device) is null)
             {
                 ctx.Response.StatusCode = 403;
+                return;
+            }
+            if (path == CodexPath)
+            {
+                if (codexSocket is null) { ctx.Response.StatusCode = 403; return; }
+                await IccCodexGateway.ForwardAsync(ctx, codexSocket, device, key, body, ct);
                 return;
             }
             using var payload = method == "POST" ? JsonDocument.Parse(body) : null;
