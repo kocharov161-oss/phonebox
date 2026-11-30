@@ -109,7 +109,7 @@ def main():
             return None
         try:
             targets = json.loads(registry.read_bytes())["targets"]
-            kinds = {"ssh", "local"} if grant is not None else {"ssh"}
+            kinds = {"ssh", "local"} if grant is not None and grant["action"] != "reboot" else {"ssh"}
             if any(target.get("id") == operation.target and target.get("kind") in kinds
                    and target.get("lifecycle") == "active" for target in targets):
                 return operation

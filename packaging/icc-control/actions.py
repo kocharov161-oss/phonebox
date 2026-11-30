@@ -27,6 +27,7 @@ HEX64 = re.compile(r"[a-f0-9]{64}\Z")
 PROTECTED_UNITS = {
     "ssh.service", "sshd.service", "docker.service", "containerd.service", "nginx.service",
     "phonebox-remote.service", "phonebox-a1.service", "icc-control.service", "icc-collector.service",
+    "icc-fleet-executor.service", "icc-journal.service", "icc-icebook-health.service",
     "icc-prometheus.service", "xray.service", "xray-cascade-egress.service", "icebook-ssh-wan.service",
     "hysteria-france-egress-server.service", "xl2tpd.service", "icebook-backup.service",
 }
@@ -91,7 +92,8 @@ def parse_rule(target, machine, item):
     code, action, resource = item["id"], item["action"], item["resource"]
     domain, sep, verb = action.partition("-")
     verb_names = {"start": "Запустить", "stop": "Остановить", "restart": "Перезапустить"}
-    if domain == "service" and sep and verb in verb_names and UNIT.fullmatch(resource) and resource not in PROTECTED_UNITS:
+    if (domain == "service" and sep and verb in verb_names and UNIT.fullmatch(resource)
+            and resource not in PROTECTED_UNITS and not resource.startswith(("wg-quick@", "awg-quick@", "openvpn"))):
         category, risk, name = "services", "change", f"{verb_names[verb]} {resource}"
     elif domain == "docker" and sep and verb in verb_names and HEX64.fullmatch(resource):
         category, risk, name = "docker", "change", f"{verb_names[verb]} контейнер {resource[:12]}"

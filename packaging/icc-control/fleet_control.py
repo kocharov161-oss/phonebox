@@ -29,6 +29,8 @@ def endpoint(grant):
         raise ValueError("The target is absent from the active registry")
     node = nodes[0]
     if node["kind"] == "local":
+        if grant["action"] == "reboot":
+            raise ValueError("The New Oracle reboot requires its separate local owner path")
         return [sys.executable, "-I", "-B", str(TARGET)]
     transport = protected_json(TRANSPORTS)[node["id"]]
     if node["kind"] != "ssh" or set(transport) != {"source"}:
