@@ -181,9 +181,10 @@ class AgentLink(private val context: Context) {
     fun request(method: String, pathAndQuery: String): Reply = request(method, pathAndQuery, null, null)
 
     internal fun iccOperatorExchange(pc: Pc, method: String, challenge: Boolean, body: ByteArray?,
-                                     headers: Map<String, String>): Reply {
+                                     headers: Map<String, String>, codex: Boolean = false): Reply {
         require(BuildConfig.REMOTE_VARIANT && pc.remote && (method == "GET" || method == "POST"))
-        val path = if (challenge) "/api/icc-control/challenge" else "/api/icc-control/operations"
+        require(!codex || challenge || method == "POST")
+        val path = if (challenge) "/api/icc-control/challenge" else if (codex) "/api/icc-codex/request" else "/api/icc-control/operations"
         return wifi(method, path, REMOTE_READ_TIMEOUT, body, body?.let { "application/json" }, pc, headers)
             ?: Reply(503, "application/json", ByteArrayInputStream(ByteArray(0)))
     }
@@ -415,7 +416,7 @@ class AgentLink(private val context: Context) {
         c.setRequestProperty("X-PhoneBox-Model", deviceModel)
         if (webViewInfo.isNotEmpty()) c.setRequestProperty("X-PhoneBox-WebView", webViewInfo)
         // A workflow or service restart can take longer than a state poll.
-        c.readTimeout = if (controlPost && c.url.path != "/api/icc-control/operations") 30000 else readTimeout
+        c.readTimeout = if (controlPost && c.url.path !in setOf("/api/icc-control/operations", "/api/icc-codex/request")) 30000 else readTimeout
         c.useCaches = false
         if (method == "POST") {
             c.doOutput = true

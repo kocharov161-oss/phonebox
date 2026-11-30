@@ -1,0 +1,344 @@
+package net.oxog.phonebox.deskpanel
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.view.WindowManager
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import androidx.annotation.RequiresApi
+import org.json.JSONObject
+import java.util.UUID
+
+/** Native trusted UI. WebView cannot provide commands, approvals or signed bytes. */
+@RequiresApi(Build.VERSION_CODES.R)
+internal class IccCodexPanel(
+    private val activity: Activity, private val link: AgentLink, private val pc: AgentLink.Pc,
+    private val authorized: () -> Boolean, private val unlock: () -> Unit,
+) {
+    private val handler = Handler(Looper.getMainLooper())
+    private val content = LinearLayout(activity).apply {
+        orientation = LinearLayout.VERTICAL
+        val p = (16 * resources.displayMetrics.density).toInt()
+        setPadding(p,p,p,p)
+    }
+    private val status = TextView(activity).apply { text = "Войдите как оператор и укажите узел из конфигурации ICC." }
+    private val nodeInput = EditText(activity).apply { hint = "ID узла"; setSingleLine(true) }
+    private val prompt = EditText(activity).apply { hint = "Задание Codex"; maxLines = 6 }
+    private val answer = TextView(activity)
+    private val approvals = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+    private val buttons = mutableListOf<Button>()
+    private var dialog: AlertDialog? = null
+    private var modal: AlertDialog? = null
+    val showing: Boolean get() = dialog?.isShowing == true
+    private var node = ""
+    private var epoch: String? = null
+    private var enabled = false
+    private var project: String? = null
+    private var thread: String? = null
+    private var turn: String? = null
+    private var active = false
+    private var uncertain = false
+    private var busy = false
+    private var cursor = 0L
+    private var pending: Pending? = null
+    private val cards = linkedMapOf<String, JSONObject>()
+    private val mutations = setOf("new","send","steer","interrupt","decision")
+    private data class Pending(val id: String, val method: String, val success: (JSONObject) -> Unit)
+    private val tick = object : Runnable {
+        override fun run() {
+            if (!showing) return
+            if (!authorized()) {
+                status.text = "Требуется вход оператора. События не обновляются."
+                if (cards.isNotEmpty()) { cards.clear(); renderCards(); modal?.dismiss() }
+            } else if (!busy && pending == null && epoch != null && modal?.isShowing != true) {
+                events()
+            }
+            handler.postDelayed(this, 4000)
+        }
+    }
+
+    fun show() {
+        content.addView(status)
+        content.addView(nodeInput)
+        button("Вход оператора") { unlock() }
+        button("Подключиться к узлу") {
+            if (pending != null) { status.text = "Сначала проверьте исход предыдущей заявки"; return@button }
+            val requested = nodeInput.text.toString().trim()
+            if (!requested.matches(Regex("[A-Za-z0-9_-]{1,128}"))) { status.text = "Некорректный ID узла"; return@button }
+            if (requested != node && epoch != null) {
+                status.text = "Закройте экран перед сменой узла. Текущие задачи не отменяются."; return@button
+            }
+            node = requested
+            request("connection", JSONObject()) { result ->
+                val next = result.getString("epoch")
+                require(next.matches(Regex("[a-f0-9]{32}")))
+                if (epoch != null && epoch != next) {
+                    thread = null; turn = null; active = false; uncertain = false; project = null
+                    cursor = 0; cards.clear(); answer.text = "Эпоха изменилась. Старые задачи: состояние неизвестно.\n"
+                }
+                epoch = next
+                enabled = result.getBoolean("turns_enabled")
+                status.text = if (enabled) "Подключено. Изменения разрешены политикой узла." else "Подключено. Только чтение."
+                renderCards()
+            }
+        }
+        button("Проекты") { request("projects") { result ->
+            val a = result.getJSONArray("projects")
+            choose("Проекты", (0 until a.length()).map { a.getString(it) }) {
+                if (active || uncertain) { status.text = "Сначала завершите текущую задачу"; return@choose }
+                project = it; thread = null; turn = null
+                status.text = "Проект: " + it
+            }
+        } }
+        button("Сессии проекта") { sessions(null) }
+        button("Аккаунт и лимиты") { request("account") { account ->
+            request("limits") { limits -> info("Аккаунт и лимиты (на момент запроса)", account.toString(2) + "\n\n" + limits.toString(2)) }
+        } }
+        button("Доступные модели") { models(null) }
+        button("Новая сессия") {
+            val p = project ?: return@button
+            if (!enabled || active || uncertain) return@button
+            confirm("Создать новую сессию?", "Узел: " + node + "\nПроект: " + p + "\nСуществующая CLI-сессия не захватывается.") {
+                request("new", JSONObject().put("project", p)) { r ->
+                    thread = r.getString("thread"); turn = null
+                    answer.text = "Сессия: " + thread + "\n"; status.text = "Сессия создана"
+                }
+            }
+        }
+        content.addView(prompt)
+        button("Отправить задание") {
+            val t = thread ?: return@button
+            val text = prompt.text.toString()
+            if (!enabled || active || uncertain || text.isBlank() || text.length > 32768) return@button
+            confirm("Отправить задание?", "Узел: " + node + "\nСессия: " + t + "\n\n" + text) {
+                request("send", JSONObject().put("thread",t).put("text",text)) { r ->
+                    turn = r.getString("turn"); active = true
+                    append("Вы: " + text + "\n"); prompt.text.clear()
+                }
+            }
+        }
+        button("Уточнить активное задание") {
+            val t = thread ?: return@button
+            val u = turn ?: return@button
+            val text = prompt.text.toString()
+            if (!enabled || !active || uncertain || text.isBlank() || text.length > 32768) return@button
+            confirm("Уточнить задание?", "Узел: " + node + "\nСессия: " + t + "\nTurn: " + u + "\n\n" + text) {
+                request("steer", JSONObject().put("thread",t).put("turn",u).put("text",text)) { r ->
+                    turn = r.getString("turn"); append("Уточнение: " + text + "\n"); prompt.text.clear()
+                }
+            }
+        }
+        button("Запросить остановку") {
+            val t = thread ?: return@button
+            val u = turn ?: return@button
+            if (!enabled || !active || uncertain) return@button
+            confirm("Остановить задание?", "Узел: " + node + "\nСессия: " + t + "\nTurn: " + u) {
+                request("interrupt", JSONObject().put("thread",t).put("turn",u)) {
+                    status.text = "Запрос остановки принят. Ожидается событие завершения."
+                }
+            }
+        }
+        button("Проверить исход заявки (без повтора)") { recover() }
+        button("Снять ожидание запроса чтения") {
+            val job = pending ?: return@button
+            if (job.method in mutations) { status.text = "Изменяющую заявку нельзя сбросить"; return@button }
+            pending = null; status.text = "Ожидание чтения снято; новый запрос не является повтором действия"
+        }
+        button("Обновить события") { events() }
+        content.addView(approvals)
+        content.addView(answer)
+        dialog = AlertDialog.Builder(activity).setTitle("ICC · Codex")
+            .setView(ScrollView(activity).apply { addView(content) })
+            .setNegativeButton("Закрыть",null).setCancelable(false).create()
+        dialog!!.setOnDismissListener {
+            handler.removeCallbacks(tick); modal?.dismiss(); cards.clear(); answer.text = ""; prompt.text.clear()
+        }
+        dialog!!.show()
+        dialog!!.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        dialog!!.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener {
+            if (busy || pending?.method in mutations) {
+                status.text = "Сначала получите результат изменяющей заявки. Отключение экрана не останавливает Codex."
+            } else dialog?.dismiss()
+        }
+        handler.postDelayed(tick,4000)
+    }
+    private fun button(label: String, action: () -> Unit) {
+        val b = Button(activity).apply { text = label; setOnClickListener { if (!busy) action() } }
+        buttons.add(b); content.addView(b)
+    }
+    private fun present(d: AlertDialog) {
+        if (!showing) return
+        modal?.dismiss(); modal = d
+        d.show(); d.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    }
+    private fun info(title: String, message: String) {
+        present(AlertDialog.Builder(activity).setTitle(title).setMessage(message).setPositiveButton("Закрыть",null).create())
+    }
+    private fun choose(title: String, items: List<String>, selected: (String) -> Unit) {
+        if (!showing || items.isEmpty()) { status.text = "Нет данных"; return }
+        present(AlertDialog.Builder(activity).setTitle(title).setItems(items.toTypedArray()) { _, i ->
+            if (authorized()) selected(items[i])
+        }.setNegativeButton("Отмена",null).create())
+    }
+    private fun confirm(title: String, message: String, action: () -> Unit) {
+        if (!showing || !authorized()) return
+        present(AlertDialog.Builder(activity).setTitle(title).setMessage(message)
+            .setPositiveButton("Подтвердить") { _, _ -> if (showing && authorized() && !busy) action() }
+            .setNegativeButton("Отмена",null).create())
+    }
+    private fun sessions(page: String?) {
+        val p = project ?: run { status.text = "Выберите проект"; return }
+        request("sessions", JSONObject().put("project",p).apply { if (page != null) put("cursor",page) }) { r ->
+            val a = r.getJSONArray("sessions")
+            val rows = (0 until a.length()).map { a.getJSONObject(it) }
+            val labels = rows.map { it.getString("id") + "\n" + it.optString("status","unknown") +
+                " · " + it.optString("updated","—") + (if (it.optBoolean("managed")) " · ICC" else " · только чтение") }
+            val next = r.optString("next","").takeIf { it.isNotEmpty() && it != "null" }
+            choose("Сессии " + p, labels + if (next != null) listOf("Следующая страница") else emptyList()) { label ->
+                val i = labels.indexOf(label)
+                if (i < 0) { if (next != null) sessions(next); return@choose }
+                val row = rows[i]
+                if (!row.optBoolean("managed")) { info("Существующая сессия", "Только метаданные. Продолжение пока не поддерживается."); return@choose }
+                if (active || uncertain || row.optString("status") != "idle") {
+                    info("Сессия", "Для отправки нужен подтверждённый idle; активные/неизвестные задачи не перехватываются."); return@choose
+                }
+                thread = row.getString("id"); turn = null; answer.text = "Сессия: " + thread + "\n"; status.text = "Сессия выбрана"
+            }
+        }
+    }
+    private fun models(page: String?) {
+        request("models", JSONObject().apply { if (page != null) put("cursor",page) }) { r ->
+            val a = r.getJSONArray("models")
+            val labels = (0 until a.length()).map { a.getJSONObject(it).optString("name") + " · " + a.getJSONObject(it).optString("model") }
+            val next = r.optString("next","").takeIf { it.isNotEmpty() && it != "null" }
+            choose("Модели (выбор пока не поддерживается)", labels + if (next != null) listOf("Следующая страница") else emptyList()) {
+                if (it == "Следующая страница" && next != null) models(next)
+            }
+        }
+    }
+    private fun request(method: String, params: JSONObject = JSONObject(), success: (JSONObject) -> Unit) {
+        if (busy || pending != null || !authorized() || node.isEmpty() || (method != "connection" && epoch == null)) {
+            status.text = "Войдите, подключитесь или проверьте предыдущую заявку"; return
+        }
+        val job = Pending(UUID.randomUUID().toString(),method,success)
+        pending = job
+        val n = node; val e = if (method == "connection") null else epoch
+        runJob(job) { IccOperatorKey.codex(link,pc,n,e,job.id,method,params) }
+    }
+    private fun recover() {
+        val job = pending ?: run { status.text = "Нет ожидающей заявки"; return }
+        if (busy || !authorized()) return
+        val n = node
+        runJob(job) { IccOperatorKey.codex(link,pc,n,null,UUID.randomUUID().toString(),"result",JSONObject().put("job",job.id)) }
+    }
+    private fun runJob(job: Pending, initial: () -> JSONObject) {
+        busy = true; buttons.forEach { it.isEnabled = false }
+        if (job.method != "events") status.text = "Запрос: " + job.method + "\n" + job.id
+        val n = node
+        Thread({
+            var result: JSONObject? = null
+            try {
+                check(authorized())
+                var record = initial()
+                val end = SystemClock.elapsedRealtime() + 25_000
+                while (record.optString("state") in setOf("queued","running") && SystemClock.elapsedRealtime() < end) {
+                    Thread.sleep(600)
+                    check(authorized())
+                    record = IccOperatorKey.codex(link,pc,n,null,UUID.randomUUID().toString(),"result",JSONObject().put("job",job.id))
+                }
+                result = record
+            } catch (_: Exception) { /* Never retry submit or disclose payload in logs. */ }
+            handler.post {
+                if (!showing) return@post
+                busy = false; buttons.forEach { it.isEnabled = true }
+                val r = result
+                if (r == null || r.optString("state") in setOf("queued","running")) {
+                    status.text = "Исход пока неизвестен. ID " + job.id + ". Проверьте результат без повторной отправки."
+                    cards.clear(); renderCards()
+                    return@post
+                }
+                if (r.optString("id") != job.id || r.optString("node") != n || r.optString("method") != job.method) {
+                    status.text = "Несовпадение идентификатора результата"; cards.clear(); renderCards(); return@post
+                }
+                pending = null
+                if (r.optString("state") == "succeeded" && r.optBoolean("result_available") && r.optJSONObject("result") != null) {
+                    try { job.success(r.getJSONObject("result")) } catch (_: Exception) {
+                        status.text = "Ответ не соответствует контракту"; uncertain = true
+                    }
+                } else {
+                    status.text = "Заявка " + job.id + ": " + r.optString("state","unknown") + " · " + r.optString("error","нет результата")
+                    if (job.method in mutations) uncertain = true
+                }
+            }
+        }, "icc-codex-request").start()
+    }
+    private fun events() {
+        if (epoch == null || !authorized() || busy || pending != null) return
+        request("events", JSONObject().put("after",cursor)) { r ->
+            if (r.getString("epoch") != epoch) { uncertain = true; cards.clear(); renderCards(); status.text = "Эпоха изменилась; переподключитесь"; return@request }
+            if (r.optBoolean("gap") || !r.optBoolean("connected")) {
+                uncertain = true; cards.clear(); append("\n[Разрыв событий или недоступный Codex; состояние неизвестно]\n")
+            }
+            val a = r.getJSONArray("events")
+            for (i in 0 until a.length()) {
+                val e = a.getJSONObject(i)
+                when (e.optString("kind")) {
+                    "approval" -> if (!uncertain && e.optString("thread") == thread) cards[e.getString("approval")] = e
+                    "approval-expired","approval-answered","approval-resolved" -> cards.remove(e.optString("approval"))
+                    "turn/started" -> if (e.optString("thread") == thread) { turn = e.getString("turn"); active = true }
+                    "turn/completed" -> if (e.optString("thread") == thread && e.optString("turn") == turn) {
+                        active = false; turn = null; append("\n[" + e.optString("status","unknown") + "]\n")
+                    }
+                    "item/agentMessage/delta" -> if (e.optString("thread") == thread) append(e.optString("text"))
+                    "event-omitted" -> { uncertain = true; cards.clear() }
+                }
+            }
+            cursor = r.getLong("cursor")
+            renderCards()
+            status.text = "Узел: " + node + " · проект: " + (project ?: "—") + " · " +
+                (if (uncertain) "состояние неизвестно" else if (active) "в работе" else "связь установлена") +
+                "\nОбновлено: " + java.util.Date()
+        }
+    }
+    private fun append(text: String) {
+        val s = answer.text.toString() + text
+        answer.text = if (s.length <= 65536) s else "[Ранние события не отображаются]\n" + s.takeLast(60000)
+    }
+    private fun renderCards() {
+        approvals.removeAllViews()
+        for ((id,card) in cards) {
+            val b = Button(activity).apply {
+                text = "Подтверждение · " + id
+                setOnClickListener { approval(card) }
+            }
+            approvals.addView(b)
+        }
+    }
+    private fun approval(card: JSONObject) {
+        if (!authorized() || busy || uncertain || !enabled) return
+        val hash = runCatching { CodexCard.hash(card) }.getOrNull() ?: return
+        val message = "Узел: " + node + "\n" + CodexCard.fields.joinToString("\n\n") { k ->
+            k + ": " + (if (card.isNull(k)) "—" else card.get(k).toString())
+        }
+        val builder = AlertDialog.Builder(activity).setTitle("Разрешение Codex (однократно)").setMessage(message)
+            .setNegativeButton("Запретить") { _, _ -> decision(card,hash,"decline") }
+            .setNeutralButton("Закрыть",null)
+        if (CodexCard.acceptable(card)) builder.setPositiveButton("Разрешить один раз") { _, _ -> decision(card,hash,"accept") }
+        present(builder.create())
+    }
+    private fun decision(card: JSONObject, hash: String, value: String) {
+        val id = card.getString("approval")
+        if (!authorized() || busy || uncertain || cards[id] !== card || (value == "accept" && !CodexCard.acceptable(card))) return
+        val p = JSONObject()
+        for (k in listOf("approval","thread","turn","item")) p.put(k,card.getString(k))
+        p.put("decision",value).put("card_hash",hash)
+        request("decision",p) { cards.remove(id); renderCards(); status.text = "Решение принято; итог команды ещё не подтверждён." }
+    }
+}

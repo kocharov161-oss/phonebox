@@ -65,6 +65,37 @@ internal object IccOperatorKey {
         }
     }
 
+    // Only native UI uses this typed route. No arbitrary signing primitive is exposed to JavaScript.
+    fun codex(link: AgentLink, pc: AgentLink.Pc, node: String, epoch: String?, id: String,
+              method: String, params: JSONObject): JSONObject = synchronized(lock) {
+        val key = keys().getEntry(alias, null) as? KeyStore.PrivateKeyEntry ?: error("Operator key missing")
+        val device = digest(key.certificate.publicKey.encoded)
+        val now = System.currentTimeMillis() / 1000
+        val raw = JSONObject().put("v", 1).put("id", id).put("device", device).put("node", node)
+            .put("epoch", epoch ?: JSONObject.NULL).put("method", method).put("params", params)
+            .put("issued", now).put("expires", now + 60).toString().toByteArray(Charsets.UTF_8)
+        fun sign(value: ByteArray) = Base64.encodeToString(Signature.getInstance("SHA256withECDSA").apply {
+            initSign(key.privateKey); update(value)
+        }.sign(), Base64.NO_WRAP)
+        val proof = JSONObject().put("body", Base64.encodeToString(raw, Base64.NO_WRAP))
+            .put("signature", sign("icc-codex-v1\n".toByteArray(Charsets.UTF_8) + raw))
+            .toString().toByteArray(Charsets.UTF_8)
+        val challenge = link.iccOperatorExchange(pc, "GET", true, null, mapOf("X-ICC-Device" to device))
+        val envelope = challenge.body.use { it.readNBytesCompat(512).toString(Charsets.UTF_8) }
+        check(challenge.code == 200) { "Challenge HTTP " + challenge.code }
+        val nonce = JSONObject(envelope).getString("nonce")
+        require(nonce.matches(Regex("[a-f0-9]{48}")))
+        val outer = "icc-operator-v1\n" + nonce + "\nPOST\n/api/icc-codex/request\n" + digest(proof)
+        val reply = link.iccOperatorExchange(pc, "POST", false, proof, mapOf(
+            "X-ICC-Device" to device, "X-ICC-Nonce" to nonce,
+            "X-ICC-Signature" to sign(outer.toByteArray(Charsets.UTF_8))), codex = true)
+        val body = reply.body.use { it.readNBytesCompat(262144).toString(Charsets.UTF_8) }
+        check(reply.code == 200) { "Codex HTTP " + reply.code }
+        val result = JSONObject(body)
+        check(result.optBoolean("ok")) { "Dispatcher rejected request" }
+        result.getJSONObject("data")
+    }
+
     private fun digest(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes)
         .joinToString("") { "%02x".format(java.util.Locale.ROOT, it.toInt() and 0xff) }
 

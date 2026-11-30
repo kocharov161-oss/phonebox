@@ -84,6 +84,7 @@ class MainActivity : Activity(), SensorEventListener {
     @Volatile private var iccUnlockedUntil = 0L
     private var iccCredentialPending = false
     private val iccRequestRunning = java.util.concurrent.atomic.AtomicBoolean()
+    private var codexPanel: IccCodexPanel? = null
     private lateinit var stream: AgentStream
     private var scanPairingButton: Button? = null
     @Volatile private var resumed = false
@@ -921,6 +922,22 @@ class MainActivity : Activity(), SensorEventListener {
 
     inner class Bridge {
         private fun ok(key: String) = key == bridgeKey
+
+        @JavascriptInterface
+        fun iccOpenCodex(key: String) {
+            if (!ok(key) || !BuildConfig.REMOTE_VARIANT || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+            runOnUiThread {
+                if (destroyed || !resumed || codexPanel?.showing == true) return@runOnUiThread
+                val pc = link.activePc()?.takeIf { it.remote } ?: return@runOnUiThread
+                val panel = IccCodexPanel(this@MainActivity, link, pc,
+                    authorized = { !destroyed && resumed && link.activePc()?.id == pc.id &&
+                        SystemClock.elapsedRealtime() < iccUnlockedUntil &&
+                        !getSystemService(KeyguardManager::class.java).isDeviceLocked },
+                    unlock = { iccUnlock(key) })
+                codexPanel = panel
+                panel.show()
+            }
+        }
 
         @JavascriptInterface
         fun iccEnrollment(key: String): String {

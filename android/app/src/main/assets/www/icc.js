@@ -342,7 +342,7 @@ export function createIcc(root, {api, icon, bridge, controlTransport}) {
       case 'events': body=element('div','icc-stack',el('h1','','События'),events());break;
       case 'control': body=control.view;break;
       case 'future': body=element('div','icc-stack',el('h1','','Codex'),
-        group('Codex',empty('Интеграция запланирована')),
+        group('Codex', bridge?.iccOpenCodex ? makeButton('Открыть Codex', () => bridge.iccOpenCodex(), 'icc-control-run') : empty('Нужна версия приложения с нативным Codex')),
         group('Автоматизация',empty('Сценарии автоматизации запланированы')));break;
       default: body=overview();
     }
