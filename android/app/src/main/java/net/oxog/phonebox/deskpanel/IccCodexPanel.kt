@@ -44,6 +44,11 @@ internal class IccCodexPanel(
     private var node = ""
     private var epoch: String? = null
     private var enabled = false
+    private var modelSelectionSupported = false
+    private var selectedModel: String? = null
+    private var selectedEffort: String? = null
+    private var selectionDeadline = 0L
+    private val modelLabel = TextView(activity).apply { text = "Модель и effort: настройки Codex" }
     private var project: String? = null
     private var thread: String? = null
     private var turn: String? = null
@@ -94,6 +99,8 @@ internal class IccCodexPanel(
                 }
                 epoch = next
                 enabled = result.getBoolean("turns_enabled")
+                modelSelectionSupported = result.optBoolean("model_selection")
+                clearModelSelection()
                 ready = true; caughtUp = false; cursor = 0; cards.clear()
                 if (!persist()) return@request
                 status.text = if (enabled) "Подключено. Изменения разрешены политикой узла." else "Подключено. Только чтение."
@@ -107,6 +114,7 @@ internal class IccCodexPanel(
             confirm("Сменить узел?", "Сессия на сервере останется существовать. Локальный контекст будет закрыт.") {
                 try { store.clearIdle() } catch (_: Exception) { storageFailed = true; status.text = "Ошибка журнала"; return@confirm }
                 node = ""; epoch = null; project = null; thread = null; turn = null; ready = false; enabled = false; caughtUp = false; cursor = 0
+                clearModelSelection(); modelSelectionSupported = false
                 nodeInput.text.clear(); answer.text = ""; cards.clear(); renderCards(); status.text = "Выберите другой узел"
             }
         }
@@ -122,7 +130,9 @@ internal class IccCodexPanel(
         button("Аккаунт и лимиты") { request("account") { account ->
             request("limits") { limits -> info("Аккаунт и лимиты (на момент запроса)", account.toString(2) + "\n\n" + limits.toString(2)) }
         } }
-        button("Доступные модели") { models(null) }
+        content.addView(modelLabel)
+        button("Доступные модели и effort") { models(null) }
+        button("Использовать текущие настройки Codex") { clearModelSelection() }
         button("Новая сессия") {
             val p = project ?: return@button
             if (!enabled || active || uncertain || !ready || !caughtUp) return@button
@@ -138,8 +148,15 @@ internal class IccCodexPanel(
             val t = thread ?: return@button
             val text = prompt.text.toString()
             if (!enabled || active || uncertain || !ready || !caughtUp || text.isBlank() || text.length > 32768) return@button
-            confirm("Отправить задание?", "Узел: " + node + "\nСессия: " + t + "\n\n" + text) {
-                request("send", JSONObject().put("thread",t).put("text",text)) { r ->
+            val model = selectedModel; val effort = selectedEffort
+            if (model != null && (!modelSelectionSupported || effort == null || SystemClock.elapsedRealtime() >= selectionDeadline)) {
+                status.text = "Каталог устарел. Повторно выберите модель и effort или явно используйте текущие настройки."; return@button
+            }
+            val params = JSONObject().put("thread",t).put("text",text).apply { if (model != null) put("model",model).put("effort",effort) }
+            confirm("Отправить задание?", "Узел: " + node + "\nСессия: " + t + "\nМодель и effort: " +
+                (if (model == null) "текущие настройки Codex" else "$model · $effort") + "\n\n" + text) {
+                if (model != null && SystemClock.elapsedRealtime() >= selectionDeadline) { status.text = "Каталог устарел; выберите модель снова"; return@confirm }
+                request("send", params) { r ->
                     turn = r.getString("turn"); active = true
                     append("Вы: " + text + "\n"); prompt.text.clear()
                 }
@@ -282,13 +299,35 @@ internal class IccCodexPanel(
             }
         }
     }
+    private fun clearModelSelection() {
+        selectedModel = null; selectedEffort = null; selectionDeadline = 0
+        modelLabel.text = "Модель и effort: текущие настройки Codex (без override)"
+    }
+
     private fun models(page: String?) {
+        val requestedAt = SystemClock.elapsedRealtime()
         request("models", JSONObject().apply { if (page != null) put("cursor",page) }) { r ->
             val a = r.getJSONArray("models")
-            val labels = (0 until a.length()).map { a.getJSONObject(it).optString("name") + " · " + a.getJSONObject(it).optString("model") }
+            val rows = (0 until a.length()).map { a.getJSONObject(it) }
+            val labels = rows.map { it.optString("name") + " · " + it.optString("model") }
             val next = r.optString("next","").takeIf { it.isNotEmpty() && it != "null" }
-            choose("Модели (выбор пока не поддерживается)", labels + if (next != null) listOf("Следующая страница") else emptyList()) {
-                if (it == "Следующая страница" && next != null) models(next)
+            choose("Модели из каталога Codex", labels + if (next != null) listOf("Следующая страница") else emptyList()) { label ->
+                val i = labels.indexOf(label)
+                if (i < 0) { if (next != null) models(next); return@choose }
+                val entry = rows[i]
+                val model = entry.optString("model")
+                val efforts = entry.optJSONArray("efforts")
+                if (!modelSelectionSupported || !enabled || !model.matches(Regex("[A-Za-z0-9_.:/-]{1,200}")) || efforts == null || efforts.length() == 0) {
+                    info("Модель", "Только просмотр. Эта установка не подтвердила доступные уровни рассуждений."); return@choose
+                }
+                val levels = (0 until efforts.length()).map { efforts.getString(it) }.filter { it.matches(Regex("[A-Za-z0-9_-]{1,64}")) }
+                choose("Уровень рассуждений · $model",levels) { effort ->
+                    if (SystemClock.elapsedRealtime() - requestedAt >= 240000) {
+                        status.text = "Каталог устарел; обновите список"; return@choose
+                    }
+                    selectedModel = model; selectedEffort = effort; selectionDeadline = requestedAt + 240000
+                    modelLabel.text = "Следующее задание: $model · $effort"
+                }
             }
         }
     }
