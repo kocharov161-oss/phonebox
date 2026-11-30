@@ -79,13 +79,18 @@ def manual(fd, deadline):
             or not all(isinstance(seq, list) and len(seq) <= 24 and all(isinstance(v, str) and 0 < len(v) <= 256
                        and "\x00" not in v and "\n" not in v for v in seq) for seq in (excludes, tags))):
         raise ValueError("Unsafe manual backup recipe")
-    actual_mount = subprocess.check_output(["/usr/bin/findmnt", "-rn", "-o", "SOURCE", "--mountpoint", str(mount)],
+    source = config["mount_source"]
+    if not isinstance(source, str) or not source:
+        raise ValueError("Invalid backup mount identity")
+    by_uuid = source.startswith("UUID=")
+    actual_mount = subprocess.check_output(["/usr/bin/findmnt", "-rn", "-o", "UUID" if by_uuid else "SOURCE",
+                                           "--mountpoint", str(mount)],
                                            text=True, env=ENV, timeout=5).strip()
-    if actual_mount != config["mount_source"]:
+    if not actual_mount or actual_mount != (source.removeprefix("UUID=") if by_uuid else source):
         raise ValueError("Backup mount identity changed")
     base = [RESTIC, "--no-cache", "-r", str(repo), "--password-file", str(password)]
     # Each option is joined to its value, so a path or filter cannot introduce a new flag.
-    argv = [*base, "--json", "backup", *(f"--exclude={v}" for v in excludes),
+    argv = [*base, "--json", "backup", "--one-file-system", *(f"--exclude={v}" for v in excludes),
             *(f"--tag={v}" for v in tags), "--", *paths]
     with tempfile.TemporaryFile() as output:
         if deadline is not None and time.time() >= deadline:
