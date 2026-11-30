@@ -800,6 +800,7 @@ class MainActivity : Activity(), SensorEventListener {
     override fun onDestroy() {
         destroyed = true
         resumed = false
+        codexPanel?.closeForDestroy()
         PhoneMediaMonitor.onChange = null
         standbyDestroyed = true
         standbyHandler.removeCallbacks(standbyTick)

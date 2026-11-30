@@ -53,7 +53,11 @@ internal class IccCodexPanel(
     private var cursor = 0L
     private var pending: Pending? = null
     private val cards = linkedMapOf<String, JSONObject>()
-    private val mutations = setOf("new","send","steer","interrupt","decision")
+    private val mutations = CodexReceipt.mutations
+    private val store = CodexCheckpointStore(activity,pc.id)
+    private var storageFailed = false
+    private var ready = false
+    private var caughtUp = false
     private data class Pending(val id: String, val method: String, val success: (JSONObject) -> Unit)
     private val tick = object : Runnable {
         override fun run() {
@@ -61,7 +65,7 @@ internal class IccCodexPanel(
             if (!authorized()) {
                 status.text = "Требуется вход оператора. События не обновляются."
                 if (cards.isNotEmpty()) { cards.clear(); renderCards(); modal?.dismiss() }
-            } else if (!busy && pending == null && epoch != null && modal?.isShowing != true) {
+            } else if (!busy && pending == null && ready && epoch != null && modal?.isShowing != true) {
                 events()
             }
             handler.postDelayed(this, 4000)
@@ -69,6 +73,7 @@ internal class IccCodexPanel(
     }
 
     fun show() {
+        restore()
         content.addView(status)
         content.addView(nodeInput)
         button("Вход оператора") { unlock() }
@@ -77,7 +82,7 @@ internal class IccCodexPanel(
             val requested = nodeInput.text.toString().trim()
             if (!requested.matches(Regex("[A-Za-z0-9_-]{1,128}"))) { status.text = "Некорректный ID узла"; return@button }
             if (requested != node && epoch != null) {
-                status.text = "Закройте экран перед сменой узла. Текущие задачи не отменяются."; return@button
+                status.text = "Сначала освободите предыдущий узел через кнопку смены узла."; return@button
             }
             node = requested
             request("connection", JSONObject()) { result ->
@@ -89,16 +94,28 @@ internal class IccCodexPanel(
                 }
                 epoch = next
                 enabled = result.getBoolean("turns_enabled")
+                ready = true; caughtUp = false; cursor = 0; cards.clear()
+                if (!persist()) return@request
                 status.text = if (enabled) "Подключено. Изменения разрешены политикой узла." else "Подключено. Только чтение."
                 renderCards()
+            }
+        }
+        button("Освободить узел для переключения") {
+            if (!authorized() || busy || active || uncertain || pending != null || storageFailed) {
+                status.text = "Смена узла разрешена только после подтверждённого завершения"; return@button
+            }
+            confirm("Сменить узел?", "Сессия на сервере останется существовать. Локальный контекст будет закрыт.") {
+                try { store.clearIdle() } catch (_: Exception) { storageFailed = true; status.text = "Ошибка журнала"; return@confirm }
+                node = ""; epoch = null; project = null; thread = null; turn = null; ready = false; enabled = false; caughtUp = false; cursor = 0
+                nodeInput.text.clear(); answer.text = ""; cards.clear(); renderCards(); status.text = "Выберите другой узел"
             }
         }
         button("Проекты") { request("projects") { result ->
             val a = result.getJSONArray("projects")
             choose("Проекты", (0 until a.length()).map { a.getString(it) }) {
                 if (active || uncertain) { status.text = "Сначала завершите текущую задачу"; return@choose }
-                project = it; thread = null; turn = null
-                status.text = "Проект: " + it
+                project = it; thread = null; turn = null; caughtUp = false; cursor = 0; cards.clear(); renderCards()
+                if (persist()) status.text = "Проект: " + it
             }
         } }
         button("Сессии проекта") { sessions(null) }
@@ -108,10 +125,10 @@ internal class IccCodexPanel(
         button("Доступные модели") { models(null) }
         button("Новая сессия") {
             val p = project ?: return@button
-            if (!enabled || active || uncertain) return@button
+            if (!enabled || active || uncertain || !ready || !caughtUp) return@button
             confirm("Создать новую сессию?", "Узел: " + node + "\nПроект: " + p + "\nСуществующая CLI-сессия не захватывается.") {
                 request("new", JSONObject().put("project", p)) { r ->
-                    thread = r.getString("thread"); turn = null
+                    thread = r.getString("thread"); turn = null; active = false
                     answer.text = "Сессия: " + thread + "\n"; status.text = "Сессия создана"
                 }
             }
@@ -120,7 +137,7 @@ internal class IccCodexPanel(
         button("Отправить задание") {
             val t = thread ?: return@button
             val text = prompt.text.toString()
-            if (!enabled || active || uncertain || text.isBlank() || text.length > 32768) return@button
+            if (!enabled || active || uncertain || !ready || !caughtUp || text.isBlank() || text.length > 32768) return@button
             confirm("Отправить задание?", "Узел: " + node + "\nСессия: " + t + "\n\n" + text) {
                 request("send", JSONObject().put("thread",t).put("text",text)) { r ->
                     turn = r.getString("turn"); active = true
@@ -132,7 +149,7 @@ internal class IccCodexPanel(
             val t = thread ?: return@button
             val u = turn ?: return@button
             val text = prompt.text.toString()
-            if (!enabled || !active || uncertain || text.isBlank() || text.length > 32768) return@button
+            if (!enabled || !active || uncertain || !ready || !caughtUp || text.isBlank() || text.length > 32768) return@button
             confirm("Уточнить задание?", "Узел: " + node + "\nСессия: " + t + "\nTurn: " + u + "\n\n" + text) {
                 request("steer", JSONObject().put("thread",t).put("turn",u).put("text",text)) { r ->
                     turn = r.getString("turn"); append("Уточнение: " + text + "\n"); prompt.text.clear()
@@ -142,7 +159,7 @@ internal class IccCodexPanel(
         button("Запросить остановку") {
             val t = thread ?: return@button
             val u = turn ?: return@button
-            if (!enabled || !active || uncertain) return@button
+            if (!enabled || !active || uncertain || !ready || !caughtUp) return@button
             confirm("Остановить задание?", "Узел: " + node + "\nСессия: " + t + "\nTurn: " + u) {
                 request("interrupt", JSONObject().put("thread",t).put("turn",u)) {
                     status.text = "Запрос остановки принят. Ожидается событие завершения."
@@ -173,6 +190,53 @@ internal class IccCodexPanel(
         }
         handler.postDelayed(tick,4000)
     }
+    fun closeForDestroy() {
+        handler.removeCallbacks(tick)
+        modal?.dismiss()
+        dialog?.dismiss()
+    }
+
+    private fun restore() {
+        try {
+            val c = store.load() ?: return
+            node = c.node; epoch = c.epoch; project = c.project; thread = c.thread
+            turn = c.turn; active = c.active; uncertain = c.uncertain
+            nodeInput.setText(node)
+            if (c.pending != null) {
+                val receipt = c.pending
+                pending = Pending(receipt.id,receipt.method) { result ->
+                    // No original prompt/card is retained. Only reconstruct verified result identifiers.
+                    when (receipt.method) {
+                        "new" -> { thread = result.getString("thread"); turn = null; active = false }
+                        "send","steer" -> { turn = result.getString("turn"); active = true }
+                        "interrupt","decision" -> Unit
+                    }
+                    status.text = "Исход сохранённой заявки получен. Подключитесь к узлу для проверки состояния."
+                }
+                status.text = "Найдена незавершённая заявка " + receipt.id + ". Войдите и проверьте исход без повтора."
+            } else {
+                status.text = "Сохранён контекст " + node + ". Войдите и подключитесь для сверки эпохи и событий."
+            }
+        } catch (_: Exception) {
+            storageFailed = true
+            status.text = "Журнал недоступен или повреждён. Управление заблокировано до ручной сверки."
+        }
+    }
+
+    private fun persist(): Boolean {
+        if (storageFailed) return false
+        val e = epoch ?: return false
+        return try {
+            val p = pending?.takeIf { it.method in mutations }?.let { CodexReceipt(it.id,it.method) }
+            store.save(CodexCheckpoint(node,e,project,thread,turn,active,uncertain,p))
+            true
+        } catch (_: Exception) {
+            storageFailed = true; cards.clear(); renderCards()
+            status.text = "Ошибка записи журнала. Изменения заблокированы; не повторяйте заявку."
+            false
+        }
+    }
+
     private fun button(label: String, action: () -> Unit) {
         val b = Button(activity).apply { text = label; setOnClickListener { if (!busy) action() } }
         buttons.add(b); content.addView(b)
@@ -213,7 +277,8 @@ internal class IccCodexPanel(
                 if (active || uncertain || row.optString("status") != "idle") {
                     info("Сессия", "Для отправки нужен подтверждённый idle; активные/неизвестные задачи не перехватываются."); return@choose
                 }
-                thread = row.getString("id"); turn = null; answer.text = "Сессия: " + thread + "\n"; status.text = "Сессия выбрана"
+                thread = row.getString("id"); turn = null; caughtUp = false; cursor = 0; cards.clear(); renderCards()
+                answer.text = "Сессия: " + thread + "\n"; if (persist()) status.text = "Сессия выбрана"
             }
         }
     }
@@ -228,17 +293,19 @@ internal class IccCodexPanel(
         }
     }
     private fun request(method: String, params: JSONObject = JSONObject(), success: (JSONObject) -> Unit) {
-        if (busy || pending != null || !authorized() || node.isEmpty() || (method != "connection" && epoch == null)) {
+        if (storageFailed || busy || pending != null || !authorized() || node.isEmpty() || (method != "connection" && (!ready || epoch == null)) ||
+            (method in mutations && (!enabled || !caughtUp || uncertain))) {
             status.text = "Войдите, подключитесь или проверьте предыдущую заявку"; return
         }
         val job = Pending(UUID.randomUUID().toString(),method,success)
         pending = job
+        if (method in mutations && !persist()) return
         val n = node; val e = if (method == "connection") null else epoch
         runJob(job) { IccOperatorKey.codex(link,pc,n,e,job.id,method,params) }
     }
     private fun recover() {
         val job = pending ?: run { status.text = "Нет ожидающей заявки"; return }
-        if (busy || !authorized()) return
+        if (storageFailed || busy || !authorized()) return
         val n = node
         runJob(job) { IccOperatorKey.codex(link,pc,n,null,UUID.randomUUID().toString(),"result",JSONObject().put("job",job.id)) }
     }
@@ -281,13 +348,14 @@ internal class IccCodexPanel(
                     status.text = "Заявка " + job.id + ": " + r.optString("state","unknown") + " · " + r.optString("error","нет результата")
                     if (job.method in mutations) uncertain = true
                 }
+                if (job.method in mutations) persist()
             }
         }, "icc-codex-request").start()
     }
     private fun events() {
-        if (epoch == null || !authorized() || busy || pending != null) return
+        if (!ready || epoch == null || !authorized() || busy || pending != null || storageFailed) return
         request("events", JSONObject().put("after",cursor)) { r ->
-            if (r.getString("epoch") != epoch) { uncertain = true; cards.clear(); renderCards(); status.text = "Эпоха изменилась; переподключитесь"; return@request }
+            if (r.getString("epoch") != epoch) { uncertain = true; ready = false; caughtUp = false; cards.clear(); renderCards(); persist(); status.text = "Эпоха изменилась; переподключитесь"; return@request }
             if (r.optBoolean("gap") || !r.optBoolean("connected")) {
                 uncertain = true; cards.clear(); append("\n[Разрыв событий или недоступный Codex; состояние неизвестно]\n")
             }
@@ -295,17 +363,20 @@ internal class IccCodexPanel(
             for (i in 0 until a.length()) {
                 val e = a.getJSONObject(i)
                 when (e.optString("kind")) {
-                    "approval" -> if (!uncertain && e.optString("thread") == thread) cards[e.getString("approval")] = e
+                    "approval" -> if (!uncertain && active && e.optString("thread") == thread && e.optString("turn") == turn) cards[e.getString("approval")] = e
                     "approval-expired","approval-answered","approval-resolved" -> cards.remove(e.optString("approval"))
-                    "turn/started" -> if (e.optString("thread") == thread) { turn = e.getString("turn"); active = true }
+                    // A replay of old events must not select an unrelated or previous turn.
+                    "turn/started" -> Unit
                     "turn/completed" -> if (e.optString("thread") == thread && e.optString("turn") == turn) {
-                        active = false; turn = null; append("\n[" + e.optString("status","unknown") + "]\n")
+                        active = false; cards.clear(); append("\n[" + e.optString("status","unknown") + "]\n")
                     }
-                    "item/agentMessage/delta" -> if (e.optString("thread") == thread) append(e.optString("text"))
+                    "item/agentMessage/delta" -> if (e.optString("thread") == thread && e.optString("turn") == turn) append(e.optString("text"))
                     "event-omitted" -> { uncertain = true; cards.clear() }
                 }
             }
             cursor = r.getLong("cursor")
+            caughtUp = cursor == r.getLong("latest") && r.optBoolean("connected") && !r.optBoolean("gap")
+            if (!persist()) return@request
             renderCards()
             status.text = "Узел: " + node + " · проект: " + (project ?: "—") + " · " +
                 (if (uncertain) "состояние неизвестно" else if (active) "в работе" else "связь установлена") +
@@ -318,6 +389,7 @@ internal class IccCodexPanel(
     }
     private fun renderCards() {
         approvals.removeAllViews()
+        if (!caughtUp || !active || uncertain || storageFailed) return
         for ((id,card) in cards) {
             val b = Button(activity).apply {
                 text = "Подтверждение · " + id
@@ -327,7 +399,7 @@ internal class IccCodexPanel(
         }
     }
     private fun approval(card: JSONObject) {
-        if (!authorized() || busy || uncertain || !enabled) return
+        if (!authorized() || busy || uncertain || !enabled || !ready || !caughtUp || storageFailed) return
         val hash = runCatching { CodexCard.hash(card) }.getOrNull() ?: return
         val message = "Узел: " + node + "\n" + CodexCard.fields.joinToString("\n\n") { k ->
             k + ": " + (if (card.isNull(k)) "—" else card.get(k).toString())
@@ -340,7 +412,7 @@ internal class IccCodexPanel(
     }
     private fun decision(card: JSONObject, hash: String, value: String) {
         val id = card.getString("approval")
-        if (!authorized() || busy || uncertain || cards[id] !== card || (value == "accept" && !CodexCard.acceptable(card))) return
+        if (!authorized() || busy || uncertain || !ready || !caughtUp || storageFailed || cards[id] !== card || (value == "accept" && !CodexCard.acceptable(card))) return
         val p = JSONObject()
         for (k in listOf("approval","thread","turn","item")) p.put(k,card.getString(k))
         p.put("decision",value).put("card_hash",hash)
