@@ -1,0 +1,38 @@
+name: ICC 6.4 isolated verification
+on:
+  push:
+    branches: [icc-stage-6-codex-ui]
+permissions:
+  contents: read
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - name: Compile and test remote variant with ephemeral test signing key
+        working-directory: android
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PHONEBOX_REMOTE_VARIANT=true
+          export PHONEBOX_STORE_FILE="$RUNNER_TEMP/icc-stage64-test.p12"
+          export PHONEBOX_STORE_PASSWORD=local-test-only
+          export PHONEBOX_KEY_PASSWORD=local-test-only
+          export PHONEBOX_KEY_ALIAS=test
+          trap 'rm -f -- "$PHONEBOX_STORE_FILE"' EXIT
+          keytool -genkeypair -storetype PKCS12 -keystore "$PHONEBOX_STORE_FILE" -storepass "$PHONEBOX_STORE_PASSWORD" -keypass "$PHONEBOX_KEY_PASSWORD" -alias test -keyalg RSA -keysize 2048 -validity 1 -dname "CN=ICC isolated test"
+          ./gradlew --no-daemon :app:testRemoteDebugUnitTest :app:lintRemoteDebug :app:assembleRemoteDebug
+  agent:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: 10.0.x
+      - run: dotnet test agent/PhoneBox.Agent.Tests --nologo --filter 'FullyQualifiedName~IccCodexGatewayTests|FullyQualifiedName~RemotePanelTests|FullyQualifiedName~PairingTests'
+      - run: dotnet publish agent/PhoneBox.Agent -c Release -f net10.0 -r linux-arm64 --self-contained true -p:PublishSingleFile=true -o out --nologo

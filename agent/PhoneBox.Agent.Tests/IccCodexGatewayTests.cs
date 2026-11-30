@@ -1,0 +1,60 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using PhoneBox.Agent;
+using Xunit;
+
+public class IccCodexGatewayTests
+{
+    private static byte[] Proof(ECDsa key, string device, string method = "connection", long? issued = null, bool tamper = false)
+    {
+        var now = issued ?? DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var raw = JsonSerializer.SerializeToUtf8Bytes(new { v = 1, id = "job-1", device, node = "icebook",
+            epoch = (string?)null, method, @params = new { }, issued = now, expires = now + 60 });
+        var sig = key.SignData(Encoding.UTF8.GetBytes("icc-codex-v1\n").Concat(raw).ToArray(),
+            HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence);
+        if (tamper) raw[^2] ^= 1;
+        return JsonSerializer.SerializeToUtf8Bytes(new { body = Convert.ToBase64String(raw), signature = Convert.ToBase64String(sig) });
+    }
+
+    [Fact]
+    public void ValidProofKeepsOriginalBytesAndCannotChooseSocketOperation()
+    {
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var der = key.ExportSubjectPublicKeyInfo();
+        var device = Convert.ToHexStringLower(SHA256.HashData(der));
+        var input = Proof(key,device);
+        Assert.True(IccCodexGateway.TryFrame(input,device,der,out var frame));
+        using var src = JsonDocument.Parse(input);
+        using var output = JsonDocument.Parse(frame);
+        Assert.Equal("submit",output.RootElement.GetProperty("op").GetString());
+        Assert.Equal(src.RootElement.GetProperty("body").GetString(),output.RootElement.GetProperty("job").GetProperty("body").GetString());
+        Assert.False(IccCodexGateway.TryFrame(Proof(key,device,"nodes"),device,der,out _));
+        Assert.True(IccCodexGateway.TryFrame(Proof(key,device,"result"),device,der,out frame));
+        using var result = JsonDocument.Parse(frame);
+        Assert.Equal("result",result.RootElement.GetProperty("op").GetString());
+    }
+
+    [Fact]
+    public void RejectsWrongIdentityKeyTamperAndExpiry()
+    {
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using var other = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var der = key.ExportSubjectPublicKeyInfo();
+        var device = Convert.ToHexStringLower(SHA256.HashData(der));
+        Assert.False(IccCodexGateway.TryFrame(Proof(key,device),new string('0',64),der,out _));
+        Assert.False(IccCodexGateway.TryFrame(Proof(other,device),device,der,out _));
+        Assert.False(IccCodexGateway.TryFrame(Proof(key,device,tamper:true),device,der,out _));
+        Assert.False(IccCodexGateway.TryFrame(Proof(key,device,issued:1),device,der,out _));
+        Assert.False(IccCodexGateway.TryFrame(Encoding.UTF8.GetBytes("{\"body\":\"a\",\"body\":\"b\",\"signature\":\"c\"}"),device,der,out _));
+    }
+
+    [Fact]
+    public void NewRouteIsOptInAndNotPartOfGenericPublicAllowlist()
+    {
+        Assert.False(new IccOperator("/test","/test.sock").AllowsCodex("POST",IccOperator.CodexPath));
+        Assert.True(new IccOperator("/test","/test.sock","/codex.sock").AllowsCodex("POST",IccOperator.CodexPath));
+        Assert.False(new IccOperator("/test","/test.sock","/codex.sock").AllowsCodex("GET",IccOperator.CodexPath));
+        Assert.False(RemotePanel.Allowed("POST",IccOperator.CodexPath));
+    }
+}

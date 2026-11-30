@@ -37,7 +37,7 @@ internal object IccOperatorKey {
         Base64.encodeToString(keys().getCertificate(alias).publicKey.encoded, Base64.NO_WRAP)
     }
 
-    fun exchange(link: AgentLink, pc: AgentLink.Pc, request: ByteArray?): Pair<Int, String> {
+    fun exchange(link: AgentLink, pc: AgentLink.Pc, request: ByteArray?): Pair<Int, String> = synchronized(lock) {
         val key = keys().getEntry(alias, null) as? KeyStore.PrivateKeyEntry ?: return 412 to ""
         val device = digest(key.certificate.publicKey.encoded)
         val challenge = link.iccOperatorExchange(pc, "GET", true, null, mapOf("X-ICC-Device" to device))

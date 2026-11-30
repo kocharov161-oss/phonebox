@@ -78,7 +78,7 @@ class MainActivity : Activity(), SensorEventListener {
         })
     }
     // Set first in onDestroy: dictation and stream callbacks already queued on the UI thread then skip the destroyed WebView.
-    private var destroyed = false
+    @Volatile private var destroyed = false
     private val dictation by lazy { Dictation(this) { script -> if (!destroyed) web.evaluateJavascript(script, null) } }
     private lateinit var link: AgentLink
     @Volatile private var iccUnlockedUntil = 0L

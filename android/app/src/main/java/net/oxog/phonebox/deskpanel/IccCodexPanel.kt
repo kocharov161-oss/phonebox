@@ -30,7 +30,11 @@ internal class IccCodexPanel(
     }
     private val status = TextView(activity).apply { text = "Войдите как оператор и укажите узел из конфигурации ICC." }
     private val nodeInput = EditText(activity).apply { hint = "ID узла"; setSingleLine(true) }
-    private val prompt = EditText(activity).apply { hint = "Задание Codex"; maxLines = 6 }
+    private val prompt = EditText(activity).apply {
+        hint = "Задание Codex"; maxLines = 6
+        imeOptions = imeOptions or android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+    }
     private val answer = TextView(activity)
     private val approvals = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
     private val buttons = mutableListOf<Button>()
@@ -267,6 +271,7 @@ internal class IccCodexPanel(
                 if (r.optString("id") != job.id || r.optString("node") != n || r.optString("method") != job.method) {
                     status.text = "Несовпадение идентификатора результата"; cards.clear(); renderCards(); return@post
                 }
+                if (!authorized()) { cards.clear(); renderCards(); status.text = "Сессия оператора закрыта. Войдите и проверьте исход заявки."; return@post }
                 pending = null
                 if (r.optString("state") == "succeeded" && r.optBoolean("result_available") && r.optJSONObject("result") != null) {
                     try { job.success(r.getJSONObject("result")) } catch (_: Exception) {
