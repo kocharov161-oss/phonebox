@@ -1,0 +1,60 @@
+name: ICC PhoneBox Remote laboratory APK
+
+on:
+  push:
+    branches: [icc-lab-android-build-20261203]
+
+permissions:
+  contents: read
+
+jobs:
+  remote-apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout exact source (no repo write credentials)
+        uses: actions/checkout@3d3c42e5aac5ba805da76410c181273ba90b1
+        with:
+          ref: 6d9df976d09bbb9fe0196af13a4bdb35235f7b03
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: gradle
+      - name: Test and build remote release using an ephemeral laboratory key
+        working-directory: android
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 6d9df976d09bbb9fe0196af13a4bdb35235f7b03
+          export PHONEBOX_REMOTE_VARIANT=true
+          export PHONEBOX_STORE_FILE="$RUNNER_TEMP/phonebox-lab-test.p12"
+          export PHONEBOX_STORE_PASSWORD="$(openssl rand -hex 24)"
+          echo "::add-mask::$PHONEBOX_STORE_PASSWORD"
+          export PHONEBOX_KEY_PASSWORD="$PHONEBOX_STORE_PASSWORD"
+          export PHONEBOX_KEY_ALIAS=icc-lab-test
+          trap 'rm -f -- "$PHONEBOX_STORE_FILE"' EXIT
+          keytool -genkeypair -storetype PKCS12 -keystore "$PHONEBOX_STORE_FILE" -storepass "$PHONEBOX_STORE_PASSWORD" -keypass "$PHONEBOX_KEY_PASSWORD" -alias "$PHONEBOX_KEY_ALIAS" -keyalg RSA -keysize 2048 -validity 30 -dname "CN=ICC laboratory test only"
+          chmod +x gradlew
+          ./gradlew --no-daemon --console=plain :app:testRemoteDebugUnitTest :app:lintRemoteDebug :app:assembleRemoteDebug :app:testRemoteReleaseUnitTest :app:lintRemoteRelease :app:assembleRemoteRelease
+          mkdir -p "$RUNNER_TEMP/phonebox-artifact"
+          mapfile -t apks < <(find app/build/outputs/apk/remote/release -maxdepth 1 -type f -name '*.apk' | sort)
+          test "${#apks[@]}" -eq 1
+          cp "${apks[0]}" "$RUNNER_TEMP/phonebox-artifact/PhoneBox-Remote-lab.apk"
+          sdk="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          signer="$(find "$sdk/build-tools" -type f -name apksigner | sort -V | tail -1)"
+          aapt="$(dirname "$signer")/aapt"
+          test -x "$signer" && test -x "$aapt"
+          cd "$RUNNER_TEMP/phonebox-artifact"
+          "$signer" verify --verbose --print-certs PhoneBox-Remote-lab.apk | tee signing.txt
+          "$aapt" dump badging PhoneBox-Remote-lab.apk > apk-badging.txt
+          grep -F "package: name='net.oxog.phonebox.deskpanel.remote'" apk-badging.txt
+          sha256sum PhoneBox-Remote-lab.apk > SHA256SUMS
+          printf '%s\n' 'source=6d9df976d09bbb9fe0196af13a4bdb35235f7b03' 'variant=remoteRelease' 'signing=ephemeral-laboratory-key' 'approved=false' 'production-upgrade=false' > provenance.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: phonebox-remote-lab
+          path: ${{ runner.temp }}/phonebox-artifact/
+          retention-days: 7
+          if-no-files-found: error
