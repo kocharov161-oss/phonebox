@@ -50,4 +50,7 @@
     <string name="bridge_last_off">Ostatnie powiadomienie: przełącznik powiadomień na Macu jest wyłączony</string>
     <string name="bridge_last_failed">Ostatnie powiadomienie nie dotarło na Maca; jest przechowywane przez dwie minuty</string>
     <string name="bridge_access_idle">Dostęp do powiadomień jest dozwolony, ale Android nie uruchomił jeszcze nasłuchu. Otwórz ten ekran ponownie lub sprawdź ustawienie baterii PhoneBox.</string>
+    <string name="remote_scan_qr">Zeskanuj kod QR parowania</string>
+    <string name="remote_scan_prompt">Zeskanuj kod QR ze strony parowania New Oracle</string>
+    <string name="remote_scan_invalid">To nie jest kod QR parowania PhoneBox Remote</string>
 </resources>
