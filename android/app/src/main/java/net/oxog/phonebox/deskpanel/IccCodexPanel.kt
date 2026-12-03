@@ -366,7 +366,6 @@ internal class IccCodexPanel(
     private fun pollSessionNotices() {
         if (!showing || !noticesEnabled || busy || pending != null || !authorized()) return
         if (!IccSessionNotification.allowed(activity)) { stopSessionNotices(); return }
-        noticeDue = SystemClock.elapsedRealtime() + 20_000
         val generation = noticeGeneration
         val n = node.ifEmpty { nodeInput.text.toString().trim() }
         val hasNode = n.matches(Regex("[A-Za-z0-9_-]{1,128}"))
@@ -387,11 +386,12 @@ internal class IccCodexPanel(
                 if (!showing) return@post
                 busy = false; buttons.forEach { it.isEnabled = true }
                 if (!noticesEnabled || generation != noticeGeneration || !authorized()) return@post
+                noticeDue = SystemClock.elapsedRealtime() + 20_000
                 val infrastructureCount = infra?.let { runCatching { sessionAlerts.infrastructure(it) }.getOrNull() }
                 val codexCount = codex?.let { runCatching { sessionAlerts.codex(it,n,id) }.getOrNull() }
                 noticeStatus.text = if (infrastructureCount == null || (hasNode && codexCount == null))
                     "Уведомления сеанса: часть источников недоступна"
-                    else "Уведомления сеанса: наблюдение активно"
+                    else "Уведомления сеанса: последний опрос выполнен"
                 val count = (infrastructureCount ?: 0) + (codexCount ?: 0)
                 if (count > 0) runCatching { IccSessionNotification.post(activity,count) }
             }
