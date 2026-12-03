@@ -141,6 +141,33 @@ internal class IccCodexPanel(
         button("История активности Codex") { activityHistory(null) }
         button("Центр событий ICC") { activityHistory(null,combined = true) }
         content.addView(noticeStatus)
+        val backgroundStatus = TextView(activity).apply {
+            text = if (IccBackgroundMonitor.enabled(activity,pc)) "Фоновый мониторинг: включён"
+                else "Фоновый мониторинг: выключен"
+        }
+        content.addView(backgroundStatus)
+        button("Фоновый мониторинг инфраструктуры") {
+            if (IccBackgroundMonitor.enabled(activity,pc)) {
+                IccBackgroundMonitor.disable(activity)
+                backgroundStatus.text = "Фоновый мониторинг: выключен"
+            } else if (!authorized()) backgroundStatus.text = "Сначала войдите как оператор"
+            else if (!IccBackgroundMonitor.allowed(activity)) {
+                IccSessionNotification.requestPermission(activity)
+                backgroundStatus.text = "Разрешите уведомления Android и включите повторно"
+            } else {
+                confirm("Включить фоновый мониторинг?",
+                    "Приложение будет периодически проверять существующую панель мониторинга (от 15 минут, по расписанию Android). " +
+                    "Без доступа к управлению и Codex. Работает после закрытия панели; доставка не гарантируется.") {
+                    backgroundStatus.text = if (IccBackgroundMonitor.enable(activity,pc))
+                        "Фоновый мониторинг: включён (от 15 минут)"
+                    else "Не удалось включить фоновый мониторинг"
+                }
+            }
+        }
+        button("Остановить фоновый мониторинг") {
+            IccBackgroundMonitor.disable(activity)
+            backgroundStatus.text = "Фоновый мониторинг: выключен"
+        }
         button("Включить / выключить уведомления сеанса") {
             if (noticesEnabled) stopSessionNotices()
             else if (!authorized()) noticeStatus.text = "Сначала войдите как оператор"
