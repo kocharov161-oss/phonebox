@@ -354,9 +354,11 @@ export function createIcc(root, {api, icon, bridge, controlTransport}) {
     if(root.hidden||document.hidden)return;
     try {
       const b=JSON.parse(bridge?.battery()||'{}');
-      phoneBattery.textContent=b.level>=0?[b.level+'%',b.temp>0?withUnit(b.temp,'°C'):null].filter(Boolean).join(' · '):'';
-      phoneBattery.title=b.plugged?'Galaxy A12 на зарядке':'Аккумулятор Galaxy A12';
-    } catch (_) { phoneBattery.textContent=''; }
+      const model=typeof b.model==='string'?b.model.trim().slice(0,80):'';
+      const valid=finite(b.level)&&b.level>=0&&b.level<=100;
+      phoneBattery.textContent=valid?[b.level+'%',finite(b.temp)&&b.temp>0?withUnit(b.temp,'°C'):null].filter(Boolean).join(' · '):'';
+      phoneBattery.title=valid?(b.plugged?(model||'Устройство')+' на зарядке':'Аккумулятор '+(model||'устройства')):'Аккумулятор '+(model||'устройства')+': нет данных';
+    } catch (_) { phoneBattery.textContent=''; phoneBattery.title='Аккумулятор устройства: нет данных'; }
   }
   function showSettings() {
     const home=el('input');
