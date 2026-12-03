@@ -176,6 +176,12 @@
             </intent-filter>
         </service>
 
+        <!-- The system alone can bind this opt-in persisted read-only monitor job. -->
+        <service
+            android:name=".IccBackgroundMonitorService"
+            android:exported="true"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
         <!-- Disabled until Phone bridge is turned on (BridgeEntryPoints): for everyone else the app does not start at boot. -->
         <receiver android:name=".BridgeBootReceiver" android:enabled="false" android:exported="true">
             <intent-filter>
