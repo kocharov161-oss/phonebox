@@ -11,6 +11,7 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /** A revocable notification-only capability, encrypted independently of operator keys. */
+@androidx.annotation.RequiresApi(android.os.Build.VERSION_CODES.M)
 internal object IccNoticeCredential {
     private const val ALIAS = "icc-notice-capability-v1"
     fun valid(token: String) = token.matches(Regex("[a-f0-9]{64}"))
