@@ -8,6 +8,8 @@
   font-variant-numeric:tabular-nums;isolation:isolate;
 }
 body.icc-active #remote-transport,body.icc-active #offline{display:none}
+/* ICC owns the visible panel; do not expose the legacy pages behind it. */
+body.icc-active #pager,body.icc-active #dots,body.icc-active #ptitle,body.icc-active #pagePauseOverlay,body.icc-active #overview,body.icc-active #navCard,body.icc-active #navChip{display:none!important}
 #icc *{box-sizing:border-box}
 #icc :where(h1,h2,p){margin:0}
 #icc h1{font-size:clamp(22px,3.2vw,30px);line-height:1.12;letter-spacing:-.04em;font-weight:720;padding:4px 0}
