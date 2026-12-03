@@ -35,6 +35,10 @@ internal object IccSessionNotification {
 
     fun post(activity: Activity, count: Int) {
         if (count <= 0 || !allowed(activity)) return
+        // Explicit check at the notification call site, including Android 13.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+            return
         val manager = activity.getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel(CHANNEL,"ICC · События",NotificationManager.IMPORTANCE_DEFAULT))
         val intent = Intent(activity,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
