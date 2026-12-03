@@ -1,15 +1,17 @@
 using System.Net.Sockets;
+using Microsoft.AspNetCore.Http.Features;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
 namespace PhoneBox.Agent;
 
-internal sealed class IccOperator(string keysDirectory, string socketPath, string? codexSocket = null)
+internal sealed class IccOperator(string keysDirectory, string socketPath, string? codexSocket = null, bool notifications = false)
 {
     internal const string ChallengePath = "/api/icc-control/challenge";
     internal const string OperationsPath = "/api/icc-control/operations";
     internal const string CodexPath = "/api/icc-codex/request";
+    internal const int CodexBodyLimit = 182_000;
     private readonly object _lock = new();
     private readonly Dictionary<string, Challenge> _challenges = [];
     private readonly SemaphoreSlim _workers = new(4);
@@ -20,8 +22,25 @@ internal sealed class IccOperator(string keysDirectory, string socketPath, strin
         (method, path) is ("GET", ChallengePath) or ("GET" or "POST", OperationsPath);
     internal bool AllowsCodex(string method, string path) => codexSocket is not null && method == "POST" && path == CodexPath;
 
+    internal bool AllowsNotification(string method, string path) =>
+        notifications && codexSocket is not null && method == "POST" && path == IccNotificationGateway.Path;
+
     internal async Task HandleAsync(HttpContext ctx, string method, string path)
     {
+        if (AllowsNotification(method,path))
+        {
+            if (!await _workers.WaitAsync(0,ctx.RequestAborted)) { ctx.Response.StatusCode = 429; return; }
+            try
+            {
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted);
+                timeout.CancelAfter(TimeSpan.FromSeconds(4));
+                await IccNotificationGateway.ForwardAsync(ctx,codexSocket!,timeout.Token);
+            }
+            catch (Exception e) when (!ctx.Response.HasStarted && e is IOException or SocketException or OperationCanceledException)
+            { ctx.Response.StatusCode = 503; }
+            finally { _workers.Release(); }
+            return;
+        }
         var device = ctx.Request.Headers["X-ICC-Device"].ToString();
         if (!IsHex(device, 64) || ctx.Request.QueryString.HasValue)
         {
@@ -69,9 +88,17 @@ internal sealed class IccOperator(string keysDirectory, string socketPath, strin
             byte[] body = [];
             if (method == "POST")
             {
-                if (ctx.Request.ContentLength is not >= 1 || ctx.Request.ContentLength > (path == CodexPath ? 182_000 : 256) || !ctx.Request.HasJsonContentType())
+                if (ctx.Request.ContentLength is not >= 1 || ctx.Request.ContentLength > (path == CodexPath ? CodexBodyLimit : 256) || !ctx.Request.HasJsonContentType())
                 {
                     ctx.Response.StatusCode = 400;
+                    return;
+                }
+                // The global 1 KiB Kestrel bound remains unchanged. Only the
+                // opted-in paired Codex route with a known operator key and
+                // validated Content-Length may request the larger bound.
+                if (path == CodexPath && !TryConfigureCodexBodyLimit(ctx))
+                {
+                    ctx.Response.StatusCode = 503;
                     return;
                 }
                 body = new byte[checked((int)ctx.Request.ContentLength.Value)];
@@ -119,6 +146,14 @@ internal sealed class IccOperator(string keysDirectory, string socketPath, strin
         catch (Exception error) when (!ctx.Response.HasStarted && error is IOException or SocketException or OperationCanceledException)
         { ctx.Response.StatusCode = 503; }
         finally { _workers.Release(); }
+    }
+
+    internal static bool TryConfigureCodexBodyLimit(HttpContext ctx)
+    {
+        var limit = ctx.Features.Get<IHttpMaxRequestBodySizeFeature>();
+        if (limit is null || limit.IsReadOnly) return false;
+        limit.MaxRequestBodySize = CodexBodyLimit;
+        return true;
     }
 
     private byte[]? ReadPublicKey(string device)

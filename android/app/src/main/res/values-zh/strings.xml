@@ -50,4 +50,7 @@
     <string name="bridge_last_off">最近一条通知：Mac 的通知开关已关闭</string>
     <string name="bridge_last_failed">最近一条通知未能送达 Mac；它会保留两分钟</string>
     <string name="bridge_access_idle">已允许通知访问，但 Android 尚未启动监听服务。请再次打开此屏幕，或检查 PhoneBox 的电池设置。</string>
+    <string name="remote_scan_qr">扫描配对二维码</string>
+    <string name="remote_scan_prompt">请扫描 New Oracle 配对页面上的二维码</string>
+    <string name="remote_scan_invalid">这不是 PhoneBox Remote 的配对二维码</string>
 </resources>

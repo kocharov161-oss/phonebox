@@ -11,7 +11,7 @@ internal static class IccCodexGateway
 {
     private const int Limit = 262144;
     private static readonly HashSet<string> Methods = new(StringComparer.Ordinal)
-        { "connection", "projects", "account", "limits", "models", "sessions", "new", "send", "steer", "interrupt", "events", "decision", "result" };
+        { "connection", "projects", "account", "limits", "models", "sessions", "new", "send", "steer", "interrupt", "events", "decision", "result", "activity" };
 
     internal static bool Exact(JsonElement obj, params string[] names)
     {
@@ -39,6 +39,21 @@ internal static class IccCodexGateway
             if (q.GetProperty("device").GetString() != device || q.GetProperty("v").GetInt32() != 1) return false;
             var method = q.GetProperty("method").GetString();
             if (method is null || !Methods.Contains(method)) return false;
+            // The archive query is a dispatcher-local read. Do not admit an
+            // epoch or arbitrary parameters; the dispatcher still verifies the
+            // complete signed proof, registered node and current operator.
+            if (method == "activity")
+            {
+                if (q.GetProperty("epoch").ValueKind != JsonValueKind.Null) return false;
+                var args = q.GetProperty("params");
+                if (!Exact(args))
+                {
+                    if (!Exact(args, "before")) return false;
+                    var before = args.GetProperty("before");
+                    if (before.ValueKind != JsonValueKind.Number || !before.TryGetInt64(out var seq)
+                        || seq < 1 || seq > 9007199254740991L) return false;
+                }
+            }
             var issued = q.GetProperty("issued").GetInt64();
             var expires = q.GetProperty("expires").GetInt64();
             var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();

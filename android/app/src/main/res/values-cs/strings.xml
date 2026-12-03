@@ -50,4 +50,7 @@
     <string name="bridge_last_off">Poslední oznámení: přepínač oznámení v Macu je vypnutý</string>
     <string name="bridge_last_failed">Poslední oznámení se do Macu nedostalo; uchovává se dvě minuty</string>
     <string name="bridge_access_idle">Přístup k oznámením je povolen, ale Android ještě nespustil naslouchání. Otevřete tuto obrazovku znovu nebo zkontrolujte nastavení baterie PhoneBoxu.</string>
+    <string name="remote_scan_qr">Naskenovat párovací QR kód</string>
+    <string name="remote_scan_prompt">Naskenujte QR kód ze stránky párování New Oracle</string>
+    <string name="remote_scan_invalid">Toto není párovací QR kód pro PhoneBox Remote</string>
 </resources>

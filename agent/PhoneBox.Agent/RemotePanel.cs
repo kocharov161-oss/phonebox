@@ -57,7 +57,7 @@ internal sealed class RemotePanel(string host, int publicPort, int editorPort, s
         var operatorKeys = Arg("--icc-operator-keys") ?? "/etc/icc-control/operators";
         var operatorSocket = Arg("--icc-operator-socket") ?? "/run/icc-control.sock";
         var iccOperator = OperatingSystem.IsLinux() && Directory.Exists(operatorKeys)
-            ? new IccOperator(operatorKeys, operatorSocket, Arg("--icc-codex-socket")) : null;
+            ? new IccOperator(operatorKeys, operatorSocket, Arg("--icc-codex-socket"), args.Contains("--icc-codex-notifications")) : null;
         var panel = new RemotePanel(host.ToLowerInvariant(), remotePort, editorPort, Lan.Fingerprint(cert),
             new RemotePhoneKeys(Path.Combine(folder, "remote-keys.json")), iccOperator);
 
@@ -106,7 +106,7 @@ internal sealed class RemotePanel(string host, int publicPort, int editorPort, s
             await EditorAsync(ctx, method, path);
             return;
         }
-        var operatorRoute = iccOperator is not null && (IccOperator.Allows(method, path) || iccOperator.AllowsCodex(method, path));
+        var operatorRoute = iccOperator is not null && (IccOperator.Allows(method, path) || iccOperator.AllowsCodex(method, path) || iccOperator.AllowsNotification(method,path));
         if (ctx.Connection.LocalPort != publicPort || !ctx.Request.IsHttps
             || ctx.Request.Headers.ContainsKey("Origin") || (!Allowed(method, path) && !operatorRoute))
         {

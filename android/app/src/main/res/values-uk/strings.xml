@@ -50,4 +50,7 @@
     <string name="bridge_last_off">Останнє сповіщення: перемикач сповіщень на Mac вимкнено</string>
     <string name="bridge_last_failed">Останнє сповіщення не дійшло до Mac; воно зберігається дві хвилини</string>
     <string name="bridge_access_idle">Доступ до сповіщень дозволено, але Android ще не запустив слухач. Відкрийте цей екран знову або перевірте налаштування батареї PhoneBox.</string>
+    <string name="remote_scan_qr">Сканувати QR-код сполучення</string>
+    <string name="remote_scan_prompt">Відскануйте QR-код зі сторінки сполучення New Oracle</string>
+    <string name="remote_scan_invalid">Це не QR-код сполучення PhoneBox Remote</string>
 </resources>

@@ -50,4 +50,7 @@
     <string name="bridge_last_off">Notifikasi terakhir: sakelar notifikasi Mac mati</string>
     <string name="bridge_last_failed">Notifikasi terakhir tidak sampai ke Mac; disimpan selama dua menit</string>
     <string name="bridge_access_idle">Akses notifikasi diizinkan, tetapi Android belum memulai pendengarnya. Buka layar ini lagi, atau periksa pengaturan baterai PhoneBox.</string>
+    <string name="remote_scan_qr">Pindai kode QR penyandingan</string>
+    <string name="remote_scan_prompt">Pindai kode QR dari halaman penyandingan New Oracle</string>
+    <string name="remote_scan_invalid">Ini bukan kode QR penyandingan PhoneBox Remote</string>
 </resources>

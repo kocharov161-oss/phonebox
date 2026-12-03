@@ -50,4 +50,7 @@
     <string name="bridge_last_off">Letzte Benachrichtigung: Der Benachrichtigungs-Schalter des Macs ist aus</string>
     <string name="bridge_last_failed">Die letzte Benachrichtigung hat den Mac nicht erreicht; sie wird zwei Minuten aufbewahrt</string>
     <string name="bridge_access_idle">Der Zugriff auf Benachrichtigungen ist erlaubt, aber Android hat den Listener noch nicht gestartet. Öffne diesen Bildschirm erneut oder prüfe die Akku-Einstellung von PhoneBox.</string>
+    <string name="remote_scan_qr">Kopplungs-QR-Code scannen</string>
+    <string name="remote_scan_prompt">Scannen Sie den QR-Code auf der Kopplungsseite von New Oracle</string>
+    <string name="remote_scan_invalid">Dies ist kein Kopplungs-QR-Code für PhoneBox Remote</string>
 </resources>

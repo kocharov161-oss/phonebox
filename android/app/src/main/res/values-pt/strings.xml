@@ -50,4 +50,7 @@
     <string name="bridge_last_off">Última notificação: o interruptor de notificações do Mac está desativado</string>
     <string name="bridge_last_failed">A última notificação não chegou ao Mac; é guardada durante dois minutos</string>
     <string name="bridge_access_idle">O acesso às notificações está permitido, mas o Android ainda não iniciou o recetor. Abra este ecrã novamente ou verifique a definição de bateria do PhoneBox.</string>
+    <string name="remote_scan_qr">Digitalizar código QR de emparelhamento</string>
+    <string name="remote_scan_prompt">Digitalize o código QR da página de emparelhamento do New Oracle</string>
+    <string name="remote_scan_invalid">Este não é um código QR de emparelhamento do PhoneBox Remote</string>
 </resources>

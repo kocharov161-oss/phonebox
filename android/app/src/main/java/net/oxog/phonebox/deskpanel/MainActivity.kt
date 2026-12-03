@@ -785,6 +785,7 @@ class MainActivity : Activity(), SensorEventListener {
 
     override fun onPause() {
         resumed = false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) codexPanel?.stopSessionNotices()
         PhoneMediaMonitor.onChange = null
         dictation.cancel(0) // the microphone is never left open behind another app or a dark screen
         sensors?.unregisterListener(this)
@@ -1139,6 +1140,7 @@ class MainActivity : Activity(), SensorEventListener {
             } catch (_: Exception) { null }
             return JSONObject()
                 .put("level", if (level >= 0) level * 100 / scale else -1)
+                .put("model", Build.MODEL.trim().take(80))
                 .put("plugged", pluggedType != 0)
                 .put("temp", temp)
                 .put("source", source)
@@ -1194,7 +1196,11 @@ class MainActivity : Activity(), SensorEventListener {
         /** Switches to another paired computer and reloads the panel from it. */
         @JavascriptInterface
         fun selectPc(key: String, id: String) {
-            if (!ok(key) || !PhoneNotificationListener.changeComputer { link.select(id) }) return
+            if (!ok(key)) return
+            val previousPc = link.activePc()?.id
+            if (!PhoneNotificationListener.changeComputer { link.select(id) }) return
+            if (BuildConfig.REMOTE_VARIANT && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && previousPc != link.activePc()?.id)
+                runOnUiThread { IccBackgroundMonitor.disable(this@MainActivity) }
             bridgeFollowsComputer()
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
@@ -1205,8 +1211,13 @@ class MainActivity : Activity(), SensorEventListener {
         @JavascriptInterface
         fun forgetPc(key: String, id: String) {
             if (!ok(key)) return
+            val wasActive = link.activePc()?.id == id
             PhoneNotificationListener.changeComputer { link.forget(id); true }
-            runOnUiThread { if (!destroyed) updateRemotePairingButton() }
+            runOnUiThread {
+                if (BuildConfig.REMOTE_VARIANT && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && wasActive)
+                    IccBackgroundMonitor.disable(this@MainActivity)
+                if (!destroyed) updateRemotePairingButton()
+            }
             bridgeFollowsComputer()
         }
 

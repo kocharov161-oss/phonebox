@@ -63,15 +63,23 @@ internal class IccCodexPanel(
     private var storageFailed = false
     private var ready = false
     private var caughtUp = false
+    private val sessionAlerts = IccSessionAlerts()
+    private var noticesEnabled = false
+    private var noticeGeneration = 0L
+    private var noticeDue = 0L
+    private val noticeStatus = TextView(activity).apply { text = "Уведомления сеанса: выключены" }
     private data class Pending(val id: String, val method: String, val success: (JSONObject) -> Unit)
     private val tick = object : Runnable {
         override fun run() {
             if (!showing) return
             if (!authorized()) {
                 status.text = "Требуется вход оператора. События не обновляются."
-                if (cards.isNotEmpty()) { cards.clear(); renderCards(); modal?.dismiss() }
-            } else if (!busy && pending == null && ready && epoch != null && modal?.isShowing != true) {
-                events()
+                if (cards.isNotEmpty()) { cards.clear(); renderCards() }
+                modal?.dismiss()
+                if (noticesEnabled) stopSessionNotices()
+            } else if (!busy && pending == null && modal?.isShowing != true) {
+                if (noticesEnabled && SystemClock.elapsedRealtime() >= noticeDue) pollSessionNotices()
+                else if (ready && epoch != null) events()
             }
             handler.postDelayed(this, 4000)
         }
@@ -130,6 +138,84 @@ internal class IccCodexPanel(
         button("Аккаунт и лимиты") { request("account") { account ->
             request("limits") { limits -> info("Аккаунт и лимиты (на момент запроса)", account.toString(2) + "\n\n" + limits.toString(2)) }
         } }
+        button("История активности Codex") { activityHistory(null) }
+        button("Центр событий ICC") { activityHistory(null,combined = true) }
+        content.addView(noticeStatus)
+        val backgroundStatus = TextView(activity).apply {
+            text = if (IccBackgroundMonitor.enabled(activity,pc)) "Фоновый мониторинг: включён"
+                else "Фоновый мониторинг: выключен"
+        }
+        content.addView(backgroundStatus)
+        button("Фоновый мониторинг инфраструктуры") {
+            if (IccBackgroundMonitor.enabled(activity,pc)) {
+                IccBackgroundMonitor.disable(activity)
+                backgroundStatus.text = "Фоновый мониторинг: выключен"
+            } else if (!authorized()) backgroundStatus.text = "Сначала войдите как оператор"
+            else if (!IccBackgroundMonitor.allowed(activity)) {
+                IccSessionNotification.requestPermission(activity)
+                backgroundStatus.text = "Разрешите уведомления Android и включите повторно"
+            } else {
+                confirm("Включить фоновый мониторинг?",
+                    "Приложение будет периодически проверять существующую панель мониторинга (от 15 минут, по расписанию Android). " +
+                    "Без доступа к управлению и Codex. Работает после закрытия панели; доставка не гарантируется.") {
+                    backgroundStatus.text = if (IccBackgroundMonitor.enable(activity,pc))
+                        "Фоновый мониторинг: включён (от 15 минут)"
+                    else "Не удалось включить фоновый мониторинг"
+                }
+            }
+        }
+        button("Остановить фоновый мониторинг") {
+            IccBackgroundMonitor.disable(activity)
+            backgroundStatus.text = "Фоновый мониторинг: выключен"
+        }
+        button("Подключить фоновые уведомления Codex") {
+            if (!authorized()) { status.text = "Сначала войдите как оператор"; return@button }
+            if (!IccBackgroundMonitor.enabled(activity,pc)) {
+                status.text = "Сначала включите фоновый мониторинг"; return@button
+            }
+            val field = EditText(activity).apply {
+                hint = "Отдельный код уведомлений от владельца"
+                setSingleLine(true)
+                inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+                filters = arrayOf(android.text.InputFilter.LengthFilter(64))
+                importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_NO
+                isSaveEnabled = false
+            }
+            val enrollment = AlertDialog.Builder(activity).setTitle("Фоновые уведомления Codex")
+                .setMessage("Только отдельный выданный владельцем код уведомлений. Не вводите пароль или ключ оператора.")
+                .setView(field).setPositiveButton("Сохранить") { _, _ ->
+                    val token = field.text.toString()
+                    field.text.clear()
+                    if (showing && authorized() && !busy) {
+                        status.text = if (IccBackgroundMonitor.enrollNotice(activity,pc,token))
+                            "Код сохранён; доступ проверится при фоновом опросе"
+                        else "Код не сохранён"
+                    }
+                }.setNegativeButton("Отмена",null).create()
+            enrollment.setOnDismissListener { field.text.clear() }
+            present(enrollment)
+        }
+        button("Проверить настройку уведомлений Codex") {
+            status.text = if (IccBackgroundMonitor.hasNotice(activity,pc))
+                "Код уведомлений сохранён локально; серверный доступ не подтверждён"
+                else "Код уведомлений отсутствует или удалён"
+        }
+        button("Удалить код уведомлений Codex") {
+            IccBackgroundMonitor.clearNotice(activity)
+            status.text = "Код уведомлений удалён с планшета"
+        }
+        button("Включить / выключить уведомления сеанса") {
+            if (noticesEnabled) stopSessionNotices()
+            else if (!authorized()) noticeStatus.text = "Сначала войдите как оператор"
+            else if (!IccSessionNotification.allowed(activity)) {
+                IccSessionNotification.requestPermission(activity)
+                noticeStatus.text = "Разрешите уведомления в Android и включите их повторно"
+            } else {
+                sessionAlerts.reset(); noticeGeneration++; noticesEnabled = true; noticeDue = 0
+                noticeStatus.text = "Уведомления: только в открытом авторизованном сеансе"
+                if (!busy && pending == null) pollSessionNotices()
+            }
+        }
         content.addView(modelLabel)
         button("Доступные модели и effort") { models(null) }
         button("Использовать текущие настройки Codex") { clearModelSelection() }
@@ -196,6 +282,7 @@ internal class IccCodexPanel(
             .setView(ScrollView(activity).apply { addView(content) })
             .setNegativeButton("Закрыть",null).setCancelable(false).create()
         dialog!!.setOnDismissListener {
+            stopSessionNotices()
             handler.removeCallbacks(tick); modal?.dismiss(); cards.clear(); answer.text = ""; prompt.text.clear()
         }
         dialog!!.show()
@@ -208,6 +295,7 @@ internal class IccCodexPanel(
         handler.postDelayed(tick,4000)
     }
     fun closeForDestroy() {
+        stopSessionNotices()
         handler.removeCallbacks(tick)
         modal?.dismiss()
         dialog?.dismiss()
@@ -331,6 +419,94 @@ internal class IccCodexPanel(
             }
         }
     }
+    fun stopSessionNotices() {
+        noticesEnabled = false; noticeGeneration++
+        sessionAlerts.reset()
+        noticeStatus.text = "Уведомления сеанса: выключены"
+        IccSessionNotification.clear(activity)
+    }
+
+    private fun pollSessionNotices() {
+        if (!showing || !noticesEnabled || busy || pending != null || !authorized()) return
+        if (!IccSessionNotification.allowed(activity)) { stopSessionNotices(); return }
+        val generation = noticeGeneration
+        val n = node.ifEmpty { nodeInput.text.toString().trim() }
+        val hasNode = n.matches(Regex("[A-Za-z0-9_-]{1,128}"))
+        val id = UUID.randomUUID().toString()
+        busy = true; buttons.forEach { it.isEnabled = false }
+        Thread({
+            val infra = runCatching {
+                check(authorized())
+                val (code,body) = IccOperatorKey.exchange(link,pc,null)
+                check(code == 200)
+                JSONObject(body)
+            }.getOrNull()
+            val codex = if (hasNode) runCatching {
+                check(authorized())
+                IccOperatorKey.codex(link,pc,n,null,id,"activity",JSONObject())
+            }.getOrNull() else null
+            handler.post {
+                if (!showing) return@post
+                busy = false; buttons.forEach { it.isEnabled = true }
+                if (!noticesEnabled || generation != noticeGeneration || !authorized()) return@post
+                noticeDue = SystemClock.elapsedRealtime() + 20_000
+                val infrastructureCount = infra?.let { runCatching { sessionAlerts.infrastructure(it) }.getOrNull() }
+                val codexCount = codex?.let { runCatching { sessionAlerts.codex(it,n,id) }.getOrNull() }
+                noticeStatus.text = if (infrastructureCount == null || (hasNode && codexCount == null))
+                    "Уведомления сеанса: часть источников недоступна"
+                    else "Уведомления сеанса: последний опрос выполнен"
+                val count = (infrastructureCount ?: 0) + (codexCount ?: 0)
+                if (count > 0) runCatching { IccSessionNotification.post(activity,count) }
+            }
+        }, "icc-session-notices").start()
+    }
+
+    // Only signed reads; failures in one source do not hide another.
+    private fun activityHistory(before: Long?, selectedNode: String? = null, combined: Boolean = false) {
+        if (!showing || busy || !authorized()) return
+        val n = selectedNode ?: node.ifEmpty { nodeInput.text.toString().trim() }
+        val hasNode = n.matches(Regex("[A-Za-z0-9_-]{1,128}"))
+        if (!hasNode && !combined) {
+            status.text = "Укажите корректный ID узла"; return
+        }
+        val id = UUID.randomUUID().toString()
+        val params = JSONObject().apply { if (before != null) put("before",before) }
+        busy = true; buttons.forEach { it.isEnabled = false }
+        Thread({
+            val sources = mutableListOf<IccEventCenter.Source>()
+            if (combined && before == null) {
+                val infra = runCatching {
+                    check(authorized())
+                    val (code, body) = IccOperatorKey.exchange(link,pc,null)
+                    check(code == 200)
+                    IccEventCenter.infrastructure(JSONObject(body))
+                }.getOrNull()
+                sources.add(infra ?: IccEventCenter.Source(listOf("Инфраструктура: события недоступны"),emptyList()))
+            }
+            val codex = if (hasNode) runCatching {
+                check(authorized())
+                IccEventCenter.codex(IccOperatorKey.codex(link,pc,n,null,id,"activity",params),n,id,before)
+            }.getOrNull() else null
+            sources.add(codex ?: IccEventCenter.Source(listOf(if (hasNode)
+                "Codex: история недоступна" else "Codex: укажите ID узла"),emptyList()))
+            val message = IccEventCenter.render(sources)
+            handler.post {
+                if (!showing) return@post
+                busy = false; buttons.forEach { it.isEnabled = true }
+                if (!authorized()) { status.text = "Войдите как оператор"; return@post }
+                val dialog = AlertDialog.Builder(activity)
+                    .setTitle(if (combined && before == null) "ICC · Центр событий" else "ICC · История Codex")
+                    .setMessage(message).setNegativeButton("Закрыть",null)
+                codex?.next?.let { cursor ->
+                    dialog.setPositiveButton("Ранее Codex") { _, _ ->
+                        if (showing && authorized()) activityHistory(cursor,n,false)
+                    }
+                }
+                present(dialog.create())
+            }
+        }, "icc-event-center").start()
+    }
+
     private fun request(method: String, params: JSONObject = JSONObject(), success: (JSONObject) -> Unit) {
         if (storageFailed || busy || pending != null || !authorized() || node.isEmpty() || (method != "connection" && (!ready || epoch == null)) ||
             (method in mutations && (!enabled || !caughtUp || uncertain))) {

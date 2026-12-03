@@ -52,4 +52,7 @@
     <string name="bridge_last_off">Última notificação: o botão de notificações do Mac está desativado</string>
     <string name="bridge_last_failed">A última notificação não chegou ao Mac; ela é mantida por dois minutos</string>
     <string name="bridge_access_idle">O acesso às notificações está permitido, mas o Android ainda não iniciou o receptor. Abra esta tela de novo ou confira a configuração de bateria do PhoneBox.</string>
+    <string name="remote_scan_qr">Escanear código QR de pareamento</string>
+    <string name="remote_scan_prompt">Escaneie o código QR da página de pareamento do New Oracle</string>
+    <string name="remote_scan_invalid">Este não é um código QR de pareamento do PhoneBox Remote</string>
 </resources>

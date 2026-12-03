@@ -189,6 +189,14 @@ class AgentLink(private val context: Context) {
             ?: Reply(503, "application/json", ByteArrayInputStream(ByteArray(0)))
     }
 
+    // Native-only read capability. Never add this to the generic WebView bridge.
+    internal fun iccNoticePoll(pc: Pc, body: ByteArray): Reply {
+        require(BuildConfig.REMOTE_VARIANT && pc.remote && body.size in 1..256)
+        return wifi("POST", "/api/icc-codex/notifications", REMOTE_READ_TIMEOUT,
+            body, "application/json", pc)
+            ?: Reply(503, "application/json", ByteArrayInputStream(ByteArray(0)))
+    }
+
     /** A notification batch and its config check must address the same paired computer. */
     internal class NotificationTarget(val paired: Pc?, val usbPin: String?) {
         val identity: String? get() = paired?.id ?: usbPin
