@@ -93,14 +93,19 @@ internal object IccBackgroundMonitor {
     }
 }
 
-@RequiresApi(Build.VERSION_CODES.R)
 class IccBackgroundMonitorService : JobService() {
     private val handler = Handler(Looper.getMainLooper())
     private var serial = 0L
     private var worker: Thread? = null
 
     override fun onStartJob(params: JobParameters): Boolean {
-        if (!BuildConfig.REMOTE_VARIANT || !IccBackgroundMonitor.allowed(this)) return false
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || !BuildConfig.REMOTE_VARIANT) return false
+        return startSupportedJob(params)
+    }
+
+    @RequiresApi(Build.VERSION_CODES.R)
+    private fun startSupportedJob(params: JobParameters): Boolean {
+        if (!IccBackgroundMonitor.allowed(this)) return false
         val current = ++serial
         worker = Thread({
             var generation: String? = null
