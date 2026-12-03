@@ -69,7 +69,8 @@ internal class IccCodexPanel(
             if (!showing) return
             if (!authorized()) {
                 status.text = "Требуется вход оператора. События не обновляются."
-                if (cards.isNotEmpty()) { cards.clear(); renderCards(); modal?.dismiss() }
+                if (cards.isNotEmpty()) { cards.clear(); renderCards() }
+                modal?.dismiss()
             } else if (!busy && pending == null && ready && epoch != null && modal?.isShowing != true) {
                 events()
             }
@@ -130,6 +131,7 @@ internal class IccCodexPanel(
         button("Аккаунт и лимиты") { request("account") { account ->
             request("limits") { limits -> info("Аккаунт и лимиты (на момент запроса)", account.toString(2) + "\n\n" + limits.toString(2)) }
         } }
+        button("История активности Codex") { activityHistory(null) }
         content.addView(modelLabel)
         button("Доступные модели и effort") { models(null) }
         button("Использовать текущие настройки Codex") { clearModelSelection() }
@@ -331,6 +333,94 @@ internal class IccCodexPanel(
             }
         }
     }
+    // Archive reads are immediate dispatcher receipts, not queued worker jobs.
+    // They never replace a pending mutation or change the current turn state.
+    private fun activityHistory(before: Long?, selectedNode: String? = null) {
+        if (!showing || busy || !authorized()) return
+        val n = selectedNode ?: node.ifEmpty { nodeInput.text.toString().trim() }
+        if (!n.matches(Regex("[A-Za-z0-9_-]{1,128}"))) {
+            status.text = "Укажите корректный ID узла"; return
+        }
+        val id = UUID.randomUUID().toString()
+        val params = JSONObject().apply { if (before != null) put("before",before) }
+        busy = true; buttons.forEach { it.isEnabled = false }
+        Thread({
+            val result = runCatching {
+                val receipt = IccOperatorKey.codex(link,pc,n,null,id,"activity",params)
+                check(receipt.getString("id") == id && receipt.getString("node") == n &&
+                    receipt.getString("method") == "activity" && receipt.getString("state") == "succeeded" &&
+                    receipt.getBoolean("result_available"))
+                val archive = receipt.getJSONObject("result")
+                check(archive.getInt("schema") == 1 && archive.getString("target") == n)
+                val items = archive.getJSONArray("events")
+                check(items.length() <= 24)
+                val lines = mutableListOf("Узел: " + n, "Время событий — время наблюдения диспетчером.")
+                val background = archive.optJSONObject("background")
+                val feed = background?.optJSONObject("value")
+                lines.add(when {
+                    background == null || feed == null -> "Фоновый сбор: нет данных"
+                    !background.optBoolean("fresh") -> "Фоновый сбор: данные устарели"
+                    !feed.optBoolean("connected") -> "Фоновый сбор: соединение прервано"
+                    else -> "Фоновый сбор: актуальные данные"
+                })
+                if (feed?.optBoolean("gap") == true || archive.optJSONObject("app_server")?.optJSONObject("value")?.optBoolean("gap") == true)
+                    lines.add("В истории возможны пропуски.")
+                lines.add(if (archive.optJSONObject("worker")?.optString("state") == "online") "Worker: доступен" else "Worker: состояние неизвестно")
+                val limits = archive.optJSONObject("limits")
+                if (limits != null && limits.optBoolean("fresh")) {
+                    val windows = limits.optJSONObject("value")
+                    for (name in listOf("primary","secondary")) {
+                        val value = windows?.optJSONObject(name)?.optDouble("usedPercent",Double.NaN) ?: Double.NaN
+                        if (value.isFinite() && value in 0.0..100.0)
+                            lines.add((if (name == "primary") "Основной лимит: " else "Дополнительный лимит: ") + value.toString() + "% использовано")
+                    }
+                } else lines.add("Лимиты: нет актуального наблюдения")
+                lines.add("")
+                if (items.length() == 0) lines.add("Сохранённых событий на этой странице нет.")
+                val kinds = mapOf("turn/started" to "Запуск задачи", "turn/completed" to "Завершение задачи",
+                    "approval" to "Запрос подтверждения", "approval-answered" to "Ответ на подтверждение",
+                    "approval-expired" to "Подтверждение просрочено", "approval-resolved" to "Подтверждение закрыто",
+                    "disconnected" to "Разрыв связи", "event-omitted" to "Пропуск события")
+                val states = mapOf("inProgress" to "в работе", "completed" to "завершено", "failed" to "ошибка",
+                    "interrupted" to "прервано", "requested" to "ожидает решения", "accept" to "разрешено",
+                    "decline" to "отклонено", "expired" to "просрочено", "resolved" to "закрыто",
+                    "disconnected" to "нет связи", "omitted" to "пропущено", "unknown" to "неизвестно")
+                var previous = before ?: Long.MAX_VALUE
+                for (i in 0 until items.length()) {
+                    val e = items.getJSONObject(i)
+                    check(e.getString("source") == "codex" && e.getString("target") == n && e.getString("time_basis") == "observed")
+                    val seq = e.getLong("seq")
+                    check(seq > 0 && seq < previous); previous = seq
+                    val at = e.getDouble("at")
+                    check(at.isFinite() && at > 0 && at < 253402300800.0)
+                    lines.add(java.util.Date((at * 1000).toLong()).toString() + " · " +
+                        (kinds[e.optString("kind")] ?: "Событие") + " · " + (states[e.optString("state")] ?: "неизвестно"))
+                }
+                val next = if (archive.isNull("next_before")) null else archive.getLong("next_before")
+                check(next == null || (items.length() > 0 && next == previous))
+                Pair(lines.joinToString("\n"),next)
+            }
+            handler.post {
+                if (!showing) return@post
+                busy = false; buttons.forEach { it.isEnabled = true }
+                if (!authorized()) { status.text = "Войдите как оператор"; return@post }
+                val page = result.getOrNull()
+                if (page == null) {
+                    status.text = "История Codex недоступна. Проверьте версию шлюза и подключение."
+                    return@post
+                }
+                val dialog = AlertDialog.Builder(activity).setTitle("ICC · История Codex")
+                    .setMessage(page.first).setNegativeButton("Закрыть",null)
+                page.second?.let { cursor ->
+                    dialog.setPositiveButton("Ранее") { _, _ ->
+                        if (showing && authorized()) activityHistory(cursor,n)
+                    }
+                }
+                present(dialog.create())
+            }
+        }, "icc-codex-activity").start()
+    }
+
     private fun request(method: String, params: JSONObject = JSONObject(), success: (JSONObject) -> Unit) {
         if (storageFailed || busy || pending != null || !authorized() || node.isEmpty() || (method != "connection" && (!ready || epoch == null)) ||
             (method in mutations && (!enabled || !caughtUp || uncertain))) {
