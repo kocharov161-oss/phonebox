@@ -785,6 +785,7 @@ class MainActivity : Activity(), SensorEventListener {
 
     override fun onPause() {
         resumed = false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) codexPanel?.stopSessionNotices()
         PhoneMediaMonitor.onChange = null
         dictation.cancel(0) // the microphone is never left open behind another app or a dark screen
         sensors?.unregisterListener(this)
