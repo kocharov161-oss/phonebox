@@ -42,6 +42,11 @@ def main():
     compiler_cp = os.pathsep.join(map(str, [compiler, *dependencies, annotations[-1]]))
     sources = [ROOT / "android/app/src/main/java/net/oxog/phonebox/deskpanel/AgentStream.kt",
                ROOT / "tools/kotlin-tests/AgentLink.kt", ROOT / "tools/kotlin-tests/AgentStreamChecks.kt"]
+    # AgentStream uses Android's monotonic clock. The JVM harness supplies
+    # only this platform clock, not a fake stream or networking implementation.
+    clock = output / "AndroidClock.kt"
+    clock.write_text("package android.os\nobject SystemClock { @JvmStatic fun elapsedRealtime(): Long = System.nanoTime() / 1_000_000L }\n", encoding="utf-8")
+    sources.append(clock)
     subprocess.run(["java", "-cp", compiler_cp, "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler", "-no-stdlib", "-no-reflect",
                     "-jvm-target", "17", "-classpath", classpath, "-d", str(output), *map(str, sources)], check=True, timeout=60)
     result = subprocess.run(["java", "-cp", str(output) + os.pathsep + classpath,
