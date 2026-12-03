@@ -44,6 +44,10 @@ def main():
     missing = [str(f.relative_to(ROOT)) for f in sources if not f.is_file()]
     if missing:
         raise SystemExit("ERROR: missing source files: " + ", ".join(missing))
+    # AgentStream uses Android elapsedRealtime; provide only the clock for JVM tests.
+    clock = output / "AndroidClock.kt"
+    clock.write_text("package android.os\nobject SystemClock { @JvmStatic fun elapsedRealtime(): Long = System.nanoTime() / 1_000_000L }\n", encoding="utf-8")
+    sources.append(clock)
     subprocess.run(["java", "-cp", compiler_cp, "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler", "-no-stdlib", "-no-reflect",
                     "-jvm-target", "17", "-classpath", classpath, "-d", str(output), *map(str, sources)], check=True, timeout=120)
     for main_class in ("net.oxog.phonebox.deskpanel.BridgeChecksKt", "net.oxog.phonebox.deskpanel.NotificationFilterChecksKt", "net.oxog.phonebox.deskpanel.PhoneMediaChecksKt"):
