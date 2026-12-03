@@ -168,6 +168,42 @@ internal class IccCodexPanel(
             IccBackgroundMonitor.disable(activity)
             backgroundStatus.text = "Фоновый мониторинг: выключен"
         }
+        button("Подключить фоновые уведомления Codex") {
+            if (!authorized()) { status.text = "Сначала войдите как оператор"; return@button }
+            if (!IccBackgroundMonitor.enabled(activity,pc)) {
+                status.text = "Сначала включите фоновый мониторинг"; return@button
+            }
+            val field = EditText(activity).apply {
+                hint = "Отдельный код уведомлений от владельца"
+                setSingleLine(true)
+                inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+                filters = arrayOf(android.text.InputFilter.LengthFilter(64))
+                importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_NO
+                isSaveEnabled = false
+            }
+            val enrollment = AlertDialog.Builder(activity).setTitle("Фоновые уведомления Codex")
+                .setMessage("Только отдельный выданный владельцем код уведомлений. Не вводите пароль или ключ оператора.")
+                .setView(field).setPositiveButton("Сохранить") { _, _ ->
+                    val token = field.text.toString()
+                    field.text.clear()
+                    if (showing && authorized() && !busy) {
+                        status.text = if (IccBackgroundMonitor.enrollNotice(activity,pc,token))
+                            "Код сохранён; доступ проверится при фоновом опросе"
+                        else "Код не сохранён"
+                    }
+                }.setNegativeButton("Отмена",null).create()
+            enrollment.setOnDismissListener { field.text.clear() }
+            present(enrollment)
+        }
+        button("Проверить настройку уведомлений Codex") {
+            status.text = if (IccBackgroundMonitor.hasNotice(activity,pc))
+                "Код уведомлений сохранён локально; серверный доступ не подтверждён"
+                else "Код уведомлений отсутствует или удалён"
+        }
+        button("Удалить код уведомлений Codex") {
+            IccBackgroundMonitor.clearNotice(activity)
+            status.text = "Код уведомлений удалён с планшета"
+        }
         button("Включить / выключить уведомления сеанса") {
             if (noticesEnabled) stopSessionNotices()
             else if (!authorized()) noticeStatus.text = "Сначала войдите как оператор"
