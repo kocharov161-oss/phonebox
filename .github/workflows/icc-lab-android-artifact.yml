@@ -22,6 +22,67 @@ jobs:
           distribution: temurin
           java-version: 17
           cache: gradle
+      - name: Apply exact reviewed ICC UI correction and bump Remote version
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 6d9df976d09bbb9fe0196af13a4bdb35235f7b03
+          cat > "$RUNNER_TEMP/icc-ui.patch" <<'ICC_PATCH'
+          diff --git a/android/app/src/main/assets/www/icc.css b/android/app/src/main/assets/www/icc.css
+          --- a/android/app/src/main/assets/www/icc.css
+          +++ b/android/app/src/main/assets/www/icc.css
+          @@ -8,6 +8,8 @@
+             font-variant-numeric:tabular-nums;isolation:isolate;
+           }
+           body.icc-active #remote-transport,body.icc-active #offline{display:none}
+          +/* ICC owns the visible panel; do not expose the legacy pages behind it. */
+          +body.icc-active #pager,body.icc-active #dots,body.icc-active #ptitle,body.icc-active #pagePauseOverlay,body.icc-active #overview,body.icc-active #navCard,body.icc-active #navChip{display:none!important}
+           #icc *{box-sizing:border-box}
+           #icc :where(h1,h2,p){margin:0}
+           #icc h1{font-size:clamp(22px,3.2vw,30px);line-height:1.12;letter-spacing:-.04em;font-weight:720;padding:4px 0}
+          diff --git a/android/app/src/main/assets/www/icc.js b/android/app/src/main/assets/www/icc.js
+          --- a/android/app/src/main/assets/www/icc.js
+          +++ b/android/app/src/main/assets/www/icc.js
+          @@ -354,9 +354,11 @@
+               if(root.hidden||document.hidden)return;
+               try {
+                 const b=JSON.parse(bridge?.battery()||'{}');
+          -      phoneBattery.textContent=b.level>=0?[b.level+'%',b.temp>0?withUnit(b.temp,'°C'):null].filter(Boolean).join(' · '):'';
+          -      phoneBattery.title=b.plugged?'Galaxy A12 на зарядке':'Аккумулятор Galaxy A12';
+          -    } catch (_) { phoneBattery.textContent=''; }
+          +      const model=typeof b.model==='string'?b.model.trim().slice(0,80):'';
+          +      const valid=finite(b.level)&&b.level>=0&&b.level<=100;
+          +      phoneBattery.textContent=valid?[b.level+'%',finite(b.temp)&&b.temp>0?withUnit(b.temp,'°C'):null].filter(Boolean).join(' · '):'';
+          +      phoneBattery.title=valid?(b.plugged?(model||'Устройство')+' на зарядке':'Аккумулятор '+(model||'устройства')):'Аккумулятор '+(model||'устройства')+': нет данных';
+          +    } catch (_) { phoneBattery.textContent=''; phoneBattery.title='Аккумулятор устройства: нет данных'; }
+             }
+             function showSettings() {
+               const home=el('input');
+          diff --git a/android/app/src/main/java/net/oxog/phonebox/deskpanel/MainActivity.kt b/android/app/src/main/java/net/oxog/phonebox/deskpanel/MainActivity.kt
+          --- a/android/app/src/main/java/net/oxog/phonebox/deskpanel/MainActivity.kt
+          +++ b/android/app/src/main/java/net/oxog/phonebox/deskpanel/MainActivity.kt
+          @@ -1139,6 +1139,7 @@
+                       } catch (_: Exception) { null }
+                       return JSONObject()
+                           .put("level", if (level >= 0) level * 100 / scale else -1)
+          +                .put("model", Build.MODEL.trim().take(80))
+                           .put("plugged", pluggedType != 0)
+                           .put("temp", temp)
+                           .put("source", source)
+          ICC_PATCH
+          printf '%s  %s\n' 9e64619a15e8b5f651c77bb00ab764a557d51ac2af60c65e3936be6a71610fc6 "$RUNNER_TEMP/icc-ui.patch" | sha256sum -c -
+          git apply --check "$RUNNER_TEMP/icc-ui.patch"
+          git apply "$RUNNER_TEMP/icc-ui.patch"
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("android/app/build.gradle.kts")
+          text=p.read_text()
+          for old,new in (("versionCode = 5310","versionCode = 5311"),('versionNameSuffix = "-remote.10"','versionNameSuffix = "-remote.11"')):
+              assert text.count(old)==1
+              text=text.replace(old,new,1)
+          p.write_text(text)
+          PY
+          git diff --check
       - name: Test and build remote release using an ephemeral laboratory key
         working-directory: android
         shell: bash
@@ -51,10 +112,10 @@ jobs:
           "$aapt" dump badging PhoneBox-Remote-lab.apk > apk-badging.txt
           grep -F "package: name='net.oxog.phonebox.deskpanel.remote'" apk-badging.txt
           sha256sum PhoneBox-Remote-lab.apk > SHA256SUMS
-          printf '%s\n' 'source=6d9df976d09bbb9fe0196af13a4bdb35235f7b03' 'variant=remoteRelease' 'signing=ephemeral-laboratory-key' 'approved=false' 'production-upgrade=false' > provenance.txt
+          printf '%s\n' 'source=6d9df976d09bbb9fe0196af13a4bdb35235f7b03' 'patch=9e64619a15e8b5f651c77bb00ab764a557d51ac2af60c65e3936be6a71610fc6' 'variant=remoteRelease' 'signing=ephemeral-laboratory-key' 'approved=false' 'production-upgrade=false' > provenance.txt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: phonebox-remote-lab
+          name: phonebox-remote-ui-fix-lab
           path: ${{ runner.temp }}/phonebox-artifact/
           retention-days: 7
           if-no-files-found: error
