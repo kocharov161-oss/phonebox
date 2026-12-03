@@ -6,11 +6,11 @@ using Xunit;
 
 public class IccCodexGatewayTests
 {
-    private static byte[] Proof(ECDsa key, string device, string method = "connection", long? issued = null, bool tamper = false)
+    private static byte[] Proof(ECDsa key, string device, string method = "connection", long? issued = null, bool tamper = false, object? parameters = null, string? epoch = null)
     {
         var now = issued ?? DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         var raw = JsonSerializer.SerializeToUtf8Bytes(new { v = 1, id = "job-1", device, node = "icebook",
-            epoch = (string?)null, method, @params = new { }, issued = now, expires = now + 60 });
+            epoch, method, @params = parameters ?? new { }, issued = now, expires = now + 60 });
         var sig = key.SignData(Encoding.UTF8.GetBytes("icc-codex-v1\n").Concat(raw).ToArray(),
             HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence);
         if (tamper) raw[^2] ^= 1;
@@ -47,6 +47,33 @@ public class IccCodexGatewayTests
         Assert.False(IccCodexGateway.TryFrame(Proof(key,device,tamper:true),device,der,out _));
         Assert.False(IccCodexGateway.TryFrame(Proof(key,device,issued:1),device,der,out _));
         Assert.False(IccCodexGateway.TryFrame(Encoding.UTF8.GetBytes("{\"body\":\"a\",\"body\":\"b\",\"signature\":\"c\"}"),device,der,out _));
+    }
+
+    [Fact]
+    public void ActivityAdmitsOnlySignedArchiveQueryAndPreservesOriginalProof()
+    {
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using var other = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var der = key.ExportSubjectPublicKeyInfo();
+        var device = Convert.ToHexStringLower(SHA256.HashData(der));
+        foreach (var parameters in new object[] { new { }, new { before = 1L }, new { before = 9007199254740991L } })
+        {
+            var input = Proof(key,device,"activity",parameters:parameters);
+            Assert.True(IccCodexGateway.TryFrame(input,device,der,out var frame));
+            using var src = JsonDocument.Parse(input);
+            using var output = JsonDocument.Parse(frame);
+            Assert.Equal("submit",output.RootElement.GetProperty("op").GetString());
+            Assert.Equal(src.RootElement.GetProperty("body").GetString(),output.RootElement.GetProperty("job").GetProperty("body").GetString());
+            Assert.Equal(src.RootElement.GetProperty("signature").GetString(),output.RootElement.GetProperty("job").GetProperty("signature").GetString());
+        }
+        foreach (var parameters in new object[] { new { before = 0 }, new { before = -1 }, new { before = true },
+            new { before = "1" }, new { before = 1.5 }, new { before = 9007199254740992L },
+            new { before = 1, command = "forbidden" }, new { command = "forbidden" }, Array.Empty<int>() })
+            Assert.False(IccCodexGateway.TryFrame(Proof(key,device,"activity",parameters:parameters),device,der,out _));
+        Assert.False(IccCodexGateway.TryFrame(Proof(key,device,"activity",epoch:new string('a',32)),device,der,out _));
+        Assert.False(IccCodexGateway.TryFrame(Proof(other,device,"activity"),device,der,out _));
+        Assert.False(IccCodexGateway.TryFrame(Proof(key,device,"activity",issued:1),device,der,out _));
+        Assert.False(IccCodexGateway.TryFrame(Proof(key,device,"activity",tamper:true),device,der,out _));
     }
 
     [Fact]
