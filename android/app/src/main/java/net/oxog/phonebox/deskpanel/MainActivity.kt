@@ -1195,7 +1195,11 @@ class MainActivity : Activity(), SensorEventListener {
         /** Switches to another paired computer and reloads the panel from it. */
         @JavascriptInterface
         fun selectPc(key: String, id: String) {
-            if (!ok(key) || !PhoneNotificationListener.changeComputer { link.select(id) }) return
+            if (!ok(key)) return
+            val previousPc = link.activePc()?.id
+            if (!PhoneNotificationListener.changeComputer { link.select(id) }) return
+            if (BuildConfig.REMOTE_VARIANT && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && previousPc != link.activePc()?.id)
+                runOnUiThread { IccBackgroundMonitor.disable(this@MainActivity) }
             bridgeFollowsComputer()
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
@@ -1206,8 +1210,13 @@ class MainActivity : Activity(), SensorEventListener {
         @JavascriptInterface
         fun forgetPc(key: String, id: String) {
             if (!ok(key)) return
+            val wasActive = link.activePc()?.id == id
             PhoneNotificationListener.changeComputer { link.forget(id); true }
-            runOnUiThread { if (!destroyed) updateRemotePairingButton() }
+            runOnUiThread {
+                if (BuildConfig.REMOTE_VARIANT && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && wasActive)
+                    IccBackgroundMonitor.disable(this@MainActivity)
+                if (!destroyed) updateRemotePairingButton()
+            }
             bridgeFollowsComputer()
         }
 
