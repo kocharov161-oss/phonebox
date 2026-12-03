@@ -3022,7 +3022,7 @@ export async function loadPush() {
     D.push = r.items || {};
     pushVersion = r.version;
     if (remotePanel() && r.dashboard) {
-      icc ??= createIcc($('icc'), {api, icon, bridge});
+      if (icc == null) icc = createIcc($('icc'), {api, icon, bridge});
       icc.update(r.dashboard, r.version);
     }
     emit('push');
