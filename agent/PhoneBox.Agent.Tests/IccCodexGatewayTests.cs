@@ -2,6 +2,8 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using PhoneBox.Agent;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
 using Xunit;
 
 public class IccCodexGatewayTests
@@ -74,6 +76,28 @@ public class IccCodexGatewayTests
         Assert.False(IccCodexGateway.TryFrame(Proof(other,device,"activity"),device,der,out _));
         Assert.False(IccCodexGateway.TryFrame(Proof(key,device,"activity",issued:1),device,der,out _));
         Assert.False(IccCodexGateway.TryFrame(Proof(key,device,"activity",tamper:true),device,der,out _));
+    }
+
+    private sealed class BodyLimit(bool readOnly) : IHttpMaxRequestBodySizeFeature
+    {
+        public bool IsReadOnly => readOnly;
+        public long? MaxRequestBodySize { get; set; } = 1024;
+    }
+
+    [Fact]
+    public void CodexBodyLimitIsBoundedAndMustBeSetBeforeReading()
+    {
+        var context = new DefaultHttpContext();
+        Assert.False(IccOperator.TryConfigureCodexBodyLimit(context));
+        var readOnly = new BodyLimit(true);
+        context.Features.Set<IHttpMaxRequestBodySizeFeature>(readOnly);
+        Assert.False(IccOperator.TryConfigureCodexBodyLimit(context));
+        Assert.Equal(1024L, readOnly.MaxRequestBodySize);
+        var writable = new BodyLimit(false);
+        context.Features.Set<IHttpMaxRequestBodySizeFeature>(writable);
+        Assert.True(IccOperator.TryConfigureCodexBodyLimit(context));
+        Assert.Equal((long)IccOperator.CodexBodyLimit, writable.MaxRequestBodySize);
+        Assert.Equal(182000, IccOperator.CodexBodyLimit);
     }
 
     [Fact]
