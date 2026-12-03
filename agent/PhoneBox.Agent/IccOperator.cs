@@ -5,7 +5,7 @@ using System.Text.Json;
 
 namespace PhoneBox.Agent;
 
-internal sealed class IccOperator(string keysDirectory, string socketPath, string? codexSocket = null)
+internal sealed class IccOperator(string keysDirectory, string socketPath, string? codexSocket = null, bool notifications = false)
 {
     internal const string ChallengePath = "/api/icc-control/challenge";
     internal const string OperationsPath = "/api/icc-control/operations";
@@ -20,8 +20,25 @@ internal sealed class IccOperator(string keysDirectory, string socketPath, strin
         (method, path) is ("GET", ChallengePath) or ("GET" or "POST", OperationsPath);
     internal bool AllowsCodex(string method, string path) => codexSocket is not null && method == "POST" && path == CodexPath;
 
+    internal bool AllowsNotification(string method, string path) =>
+        notifications && codexSocket is not null && method == "POST" && path == IccNotificationGateway.Path;
+
     internal async Task HandleAsync(HttpContext ctx, string method, string path)
     {
+        if (AllowsNotification(method,path))
+        {
+            if (!await _workers.WaitAsync(0,ctx.RequestAborted)) { ctx.Response.StatusCode = 429; return; }
+            try
+            {
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted);
+                timeout.CancelAfter(TimeSpan.FromSeconds(4));
+                await IccNotificationGateway.ForwardAsync(ctx,codexSocket!,timeout.Token);
+            }
+            catch (Exception e) when (!ctx.Response.HasStarted && e is IOException or SocketException or OperationCanceledException)
+            { ctx.Response.StatusCode = 503; }
+            finally { _workers.Release(); }
+            return;
+        }
         var device = ctx.Request.Headers["X-ICC-Device"].ToString();
         if (!IsHex(device, 64) || ctx.Request.QueryString.HasValue)
         {
