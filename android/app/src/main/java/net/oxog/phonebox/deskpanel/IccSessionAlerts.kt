@@ -16,13 +16,13 @@ internal class IccSessionAlerts {
         alerts = null; codexNode = null; sequence = null
     }
 
-    fun infrastructure(reply: JSONObject): Int {
+    fun infrastructure(reply: JSONObject): Int? {
         // Reuse the same bounded schema checks as the display.
         IccEventCenter.infrastructure(reply)
         val center = reply.getJSONObject("event_center")
-        if (center.getJSONObject("monitor").getString("state") != "fresh") return 0
+        if (center.getJSONObject("monitor").getString("state") != "fresh") return null
         val rows = center.getJSONArray("alerts")
-        if (center.getInt("alerts_total") != rows.length()) return 0
+        if (center.getInt("alerts_total") != rows.length()) return null
         val current = mutableSetOf<String>()
         val seen = mutableSetOf<String>()
         for (i in 0 until rows.length()) {
@@ -40,7 +40,7 @@ internal class IccSessionAlerts {
         // Unknown coverage cannot prove that a previous alert was resolved.
         val coverage = center.getJSONObject("monitor").optJSONObject("coverage")
         if (coverage == null || coverage.getInt("unknown_targets") != 0 ||
-            (0 until rows.length()).any { rows.getJSONObject(it).getString("severity") == "unknown" }) return 0
+            (0 until rows.length()).any { rows.getJSONObject(it).getString("severity") == "unknown" }) return null
         val old = alerts
         alerts = current
         return if (old == null) 0 else (current - old).size
