@@ -1140,6 +1140,7 @@ class MainActivity : Activity(), SensorEventListener {
             } catch (_: Exception) { null }
             return JSONObject()
                 .put("level", if (level >= 0) level * 100 / scale else -1)
+                .put("model", Build.MODEL.trim().take(80))
                 .put("plugged", pluggedType != 0)
                 .put("temp", temp)
                 .put("source", source)
