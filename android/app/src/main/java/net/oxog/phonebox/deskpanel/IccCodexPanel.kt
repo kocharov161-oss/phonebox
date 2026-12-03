@@ -63,6 +63,11 @@ internal class IccCodexPanel(
     private var storageFailed = false
     private var ready = false
     private var caughtUp = false
+    private val sessionAlerts = IccSessionAlerts()
+    private var noticesEnabled = false
+    private var noticeGeneration = 0L
+    private var noticeDue = 0L
+    private val noticeStatus = TextView(activity).apply { text = "Уведомления сеанса: выключены" }
     private data class Pending(val id: String, val method: String, val success: (JSONObject) -> Unit)
     private val tick = object : Runnable {
         override fun run() {
@@ -71,8 +76,10 @@ internal class IccCodexPanel(
                 status.text = "Требуется вход оператора. События не обновляются."
                 if (cards.isNotEmpty()) { cards.clear(); renderCards() }
                 modal?.dismiss()
-            } else if (!busy && pending == null && ready && epoch != null && modal?.isShowing != true) {
-                events()
+                if (noticesEnabled) stopSessionNotices()
+            } else if (!busy && pending == null && modal?.isShowing != true) {
+                if (noticesEnabled && SystemClock.elapsedRealtime() >= noticeDue) pollSessionNotices()
+                else if (ready && epoch != null) events()
             }
             handler.postDelayed(this, 4000)
         }
@@ -133,6 +140,19 @@ internal class IccCodexPanel(
         } }
         button("История активности Codex") { activityHistory(null) }
         button("Центр событий ICC") { activityHistory(null,combined = true) }
+        content.addView(noticeStatus)
+        button("Включить / выключить уведомления сеанса") {
+            if (noticesEnabled) stopSessionNotices()
+            else if (!authorized()) noticeStatus.text = "Сначала войдите как оператор"
+            else if (!IccSessionNotification.allowed(activity)) {
+                IccSessionNotification.requestPermission(activity)
+                noticeStatus.text = "Разрешите уведомления в Android и включите их повторно"
+            } else {
+                sessionAlerts.reset(); noticeGeneration++; noticesEnabled = true; noticeDue = 0
+                noticeStatus.text = "Уведомления: только в открытом авторизованном сеансе"
+                if (!busy && pending == null) pollSessionNotices()
+            }
+        }
         content.addView(modelLabel)
         button("Доступные модели и effort") { models(null) }
         button("Использовать текущие настройки Codex") { clearModelSelection() }
@@ -199,6 +219,7 @@ internal class IccCodexPanel(
             .setView(ScrollView(activity).apply { addView(content) })
             .setNegativeButton("Закрыть",null).setCancelable(false).create()
         dialog!!.setOnDismissListener {
+            stopSessionNotices()
             handler.removeCallbacks(tick); modal?.dismiss(); cards.clear(); answer.text = ""; prompt.text.clear()
         }
         dialog!!.show()
@@ -211,6 +232,7 @@ internal class IccCodexPanel(
         handler.postDelayed(tick,4000)
     }
     fun closeForDestroy() {
+        stopSessionNotices()
         handler.removeCallbacks(tick)
         modal?.dismiss()
         dialog?.dismiss()
@@ -334,6 +356,48 @@ internal class IccCodexPanel(
             }
         }
     }
+    fun stopSessionNotices() {
+        noticesEnabled = false; noticeGeneration++
+        sessionAlerts.reset()
+        noticeStatus.text = "Уведомления сеанса: выключены"
+        IccSessionNotification.clear(activity)
+    }
+
+    private fun pollSessionNotices() {
+        if (!showing || !noticesEnabled || busy || pending != null || !authorized()) return
+        if (!IccSessionNotification.allowed(activity)) { stopSessionNotices(); return }
+        noticeDue = SystemClock.elapsedRealtime() + 20_000
+        val generation = noticeGeneration
+        val n = node.ifEmpty { nodeInput.text.toString().trim() }
+        val hasNode = n.matches(Regex("[A-Za-z0-9_-]{1,128}"))
+        val id = UUID.randomUUID().toString()
+        busy = true; buttons.forEach { it.isEnabled = false }
+        Thread({
+            val infra = runCatching {
+                check(authorized())
+                val (code,body) = IccOperatorKey.exchange(link,pc,null)
+                check(code == 200)
+                JSONObject(body)
+            }.getOrNull()
+            val codex = if (hasNode) runCatching {
+                check(authorized())
+                IccOperatorKey.codex(link,pc,n,null,id,"activity",JSONObject())
+            }.getOrNull() else null
+            handler.post {
+                if (!showing) return@post
+                busy = false; buttons.forEach { it.isEnabled = true }
+                if (!noticesEnabled || generation != noticeGeneration || !authorized()) return@post
+                val infrastructureCount = infra?.let { runCatching { sessionAlerts.infrastructure(it) }.getOrNull() }
+                val codexCount = codex?.let { runCatching { sessionAlerts.codex(it,n,id) }.getOrNull() }
+                noticeStatus.text = if (infrastructureCount == null || (hasNode && codexCount == null))
+                    "Уведомления сеанса: часть источников недоступна"
+                    else "Уведомления сеанса: наблюдение активно"
+                val count = (infrastructureCount ?: 0) + (codexCount ?: 0)
+                if (count > 0) runCatching { IccSessionNotification.post(activity,count) }
+            }
+        }, "icc-session-notices").start()
+    }
+
     // Only signed reads; failures in one source do not hide another.
     private fun activityHistory(before: Long?, selectedNode: String? = null, combined: Boolean = false) {
         if (!showing || busy || !authorized()) return
