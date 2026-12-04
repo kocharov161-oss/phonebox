@@ -559,6 +559,9 @@ class MainActivity : Activity(), SensorEventListener {
             val confirmed = resultCode == RESULT_OK
             iccUnlockedUntil = if (confirmed) SystemClock.elapsedRealtime() + 110_000 else 0L
             Log.i(ICC_OPERATOR_LOG_TAG, if (confirmed) "credential confirmed" else "credential interrupted")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !destroyed) {
+                codexPanel?.operatorCredentialResult(confirmed)
+            }
             if (hasWeb && !destroyed) {
                 web.evaluateJavascript("window.onIccOperatorUnlock?.($confirmed)", null)
             }
@@ -967,6 +970,7 @@ class MainActivity : Activity(), SensorEventListener {
                     }
                 }
                 Log.i(ICC_OPERATOR_LOG_TAG, "credential prompt unavailable")
+                codexPanel?.operatorCredentialResult(false)
                 web.evaluateJavascript("window.onIccOperatorUnlock?.(false)", null)
             }
         }

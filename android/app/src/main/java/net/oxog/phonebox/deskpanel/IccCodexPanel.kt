@@ -63,6 +63,7 @@ internal class IccCodexPanel(
     private var storageFailed = false
     private var ready = false
     private var caughtUp = false
+    private var operatorWasAuthorized = false
     private val sessionAlerts = IccSessionAlerts()
     private var noticesEnabled = false
     private var noticeGeneration = 0L
@@ -72,24 +73,67 @@ internal class IccCodexPanel(
     private val tick = object : Runnable {
         override fun run() {
             if (!showing) return
-            if (!authorized()) {
-                status.text = "Требуется вход оператора. События не обновляются."
+            val operatorAuthorized = authorized()
+            if (!operatorAuthorized) {
+                if (operatorWasAuthorized) status.text = "Вход оператора истёк. Войдите снова."
                 if (cards.isNotEmpty()) { cards.clear(); renderCards() }
                 modal?.dismiss()
                 if (noticesEnabled) stopSessionNotices()
-            } else if (!busy && pending == null && modal?.isShowing != true) {
-                if (noticesEnabled && SystemClock.elapsedRealtime() >= noticeDue) pollSessionNotices()
-                else if (ready && epoch != null) events()
+            } else {
+                if (!operatorWasAuthorized) showOperatorReady()
+                if (!busy && pending == null && modal?.isShowing != true) {
+                    if (noticesEnabled && SystemClock.elapsedRealtime() >= noticeDue) pollSessionNotices()
+                    else if (ready && epoch != null) events()
+                }
             }
+            operatorWasAuthorized = operatorAuthorized
             handler.postDelayed(this, 4000)
         }
+    }
+
+    fun operatorCredentialResult(confirmed: Boolean) {
+        if (!showing) return
+        operatorWasAuthorized = false
+        if (confirmed) showOperatorReady()
+        else status.text = "Вход не подтверждён. Нажмите «Вход оператора» и подтвердите блокировку экрана."
+    }
+
+    private fun showOperatorReady() {
+        status.text = when {
+            pending != null -> "Вход выполнен. Проверьте исход предыдущей заявки."
+            !ready -> "Вход выполнен. Укажите ID узла и нажмите «Подключиться к узлу»."
+            !enabled -> "Вход выполнен. Узел подключён в режиме чтения."
+            uncertain -> "Вход выполнен. Проверьте состояние предыдущей задачи."
+            active -> "Вход выполнен. Задание выполняется."
+            project == null -> "Вход выполнен. Нажмите «Проекты» и выберите проект."
+            thread == null -> "Вход выполнен. Нажмите «Новая сессия»."
+            else -> "Вход выполнен. Можно отправить задание."
+        }
+    }
+
+    private fun canSubmitTask(): Boolean {
+        status.text = when {
+            !authorized() -> "Сначала выполните вход оператора."
+            storageFailed -> "Ошибка журнала. Отправка заданий остановлена."
+            pending != null -> "Сначала проверьте исход предыдущей заявки."
+            !ready -> "Сначала подключитесь к узлу."
+            !enabled -> "Этот узел доступен только для чтения."
+            uncertain -> "Проверьте состояние предыдущей задачи."
+            active -> "Дождитесь завершения активного задания."
+            !caughtUp -> "Дождитесь синхронизации событий и нажмите ещё раз."
+            else -> return true
+        }
+        return false
     }
 
     fun show() {
         restore()
         content.addView(status)
         content.addView(nodeInput)
-        button("Вход оператора") { unlock() }
+        button("Вход оператора") {
+            status.text = "Подтвердите вход в системном окне Android."
+            unlock()
+        }
         button("Подключиться к узлу") {
             if (pending != null) { status.text = "Сначала проверьте исход предыдущей заявки"; return@button }
             val requested = nodeInput.text.toString().trim()
@@ -220,8 +264,8 @@ internal class IccCodexPanel(
         button("Доступные модели и effort") { models(null) }
         button("Использовать текущие настройки Codex") { clearModelSelection() }
         button("Новая сессия") {
-            val p = project ?: return@button
-            if (!enabled || active || uncertain || !ready || !caughtUp) return@button
+            if (!canSubmitTask()) return@button
+            val p = project ?: run { status.text = "Сначала выберите проект."; return@button }
             confirm("Создать новую сессию?", "Узел: " + node + "\nПроект: " + p + "\nСуществующая CLI-сессия не захватывается.") {
                 request("new", JSONObject().put("project", p)) { r ->
                     thread = r.getString("thread"); turn = null; active = false
@@ -231,9 +275,13 @@ internal class IccCodexPanel(
         }
         content.addView(prompt)
         button("Отправить задание") {
-            val t = thread ?: return@button
+            if (!canSubmitTask()) return@button
+            val t = thread ?: run { status.text = "Сначала создайте сессию."; return@button }
             val text = prompt.text.toString()
-            if (!enabled || active || uncertain || !ready || !caughtUp || text.isBlank() || text.length > 32768) return@button
+            if (text.isBlank() || text.length > 32768) {
+                status.text = "Введите задание длиной до 32 768 символов."
+                return@button
+            }
             val model = selectedModel; val effort = selectedEffort
             if (model != null && (!modelSelectionSupported || effort == null || SystemClock.elapsedRealtime() >= selectionDeadline)) {
                 status.text = "Каталог устарел. Повторно выберите модель и effort или явно используйте текущие настройки."; return@button
